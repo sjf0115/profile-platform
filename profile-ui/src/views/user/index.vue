@@ -294,11 +294,6 @@ const addInviteItem = () => {
   inviteList.value.push({ email: '', roles: [] })
 }
 
-// 移除邀请项
-const removeInviteItem = (index: number) => {
-  inviteList.value.splice(index, 1)
-}
-
 // 获取概览数据
 const fetchOverview = async () => {
   try {

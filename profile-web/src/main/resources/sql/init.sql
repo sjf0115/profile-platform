@@ -714,3 +714,36 @@ CREATE TABLE IF NOT EXISTS `profile_meta_lineage`(
     KEY `idx_upstream` (`upstream_type`,`upstream_id`),
     KEY `idx_downstream` (`downstream_type`,`downstream_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='画像资产血缘关系表';
+
+-- ==============================
+-- AI 助手会话
+-- ==============================
+CREATE TABLE IF NOT EXISTS `profile_agent_session`(
+    `id` BIGINT UNSIGNED AUTO_INCREMENT COMMENT '自增ID',
+    `session_id` VARCHAR(64) NOT NULL COMMENT '会话ID',
+    `user_id` VARCHAR(40) NOT NULL COMMENT '归属用户ID',
+    `title` VARCHAR(128) NOT NULL COMMENT '会话标题(首条用户消息截断)',
+    `last_active_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '最后活跃时间',
+    `creator` VARCHAR(100) NOT NULL COMMENT '创建者',
+    `modifier` VARCHAR(100) NOT NULL COMMENT '修改者',
+    `gmt_create` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `gmt_modified` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '修改时间',
+    PRIMARY KEY (`id`),
+    UNIQUE(`session_id`),
+    KEY `idx_user_active` (`user_id`, `last_active_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='画像-AI助手会话';
+
+-- ==============================
+-- AI 助手会话消息
+-- ==============================
+CREATE TABLE IF NOT EXISTS `profile_agent_session_message`(
+    `id` BIGINT UNSIGNED AUTO_INCREMENT COMMENT '自增ID',
+    `session_id` VARCHAR(64) NOT NULL COMMENT '会话ID',
+    `role` VARCHAR(16) NOT NULL COMMENT '消息角色: user-用户消息, assistant-助手回复',
+    `content` LONGTEXT COMMENT '消息正文',
+    `trace` TEXT COMMENT '工具调用轨迹JSON: [{"name":"...","state":"success|error"}]',
+    `turn_no` INT NOT NULL COMMENT '消息序号(会话内递增)',
+    `gmt_create` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    PRIMARY KEY (`id`),
+    KEY `idx_session_turn` (`session_id`, `turn_no`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='画像-AI助手会话消息';

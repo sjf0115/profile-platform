@@ -191,7 +191,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, Close, Setting } from '@element-plus/icons-vue'
 import { labelApi } from '@/api/label'
 import { labelCategoryApi } from '@/api/labelCategory'
-import type { LabelCategoryVO, GroupVO, Label, UserLabelVO, LabelCategory } from '@/types'
+import type { LabelCategoryVO, GroupVO, Label, LabelCategory } from '@/types'
 
 const props = defineProps<{
   categories: LabelCategoryVO[]

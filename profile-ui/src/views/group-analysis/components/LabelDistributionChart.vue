@@ -270,7 +270,7 @@ const chartOption = computed(() => {
 
   // 饼图模式
   if (chartType.value === 'pie') {
-    const pieData = data.map((d, i) => ({
+    const pieData = data.map((_d, i) => ({
       name: categories[i],
       value: currentSeries[i],
     }))

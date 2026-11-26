@@ -34,7 +34,7 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { use } from 'echarts/core'
 import { GraphChart } from 'echarts/charts'
@@ -42,11 +42,9 @@ import { TooltipComponent, LegendComponent } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import VChart from 'vue-echarts'
 import { lineageApi } from '@/api/lineage'
-import type { LineageGraph, LineageNode } from '@/api/lineage'
+import type { LineageGraph } from '@/api/lineage'
 
 use([GraphChart, TooltipComponent, LegendComponent, CanvasRenderer])
-
-const router = useRouter()
 
 const assetTypes = [
   { code: 'datasource', name: '数据源' },

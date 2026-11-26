@@ -253,7 +253,7 @@ import { ref, reactive, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Search, More, CollectionTag, Mouse, DataAnalysis, Cpu } from '@element-plus/icons-vue'
-import type { Dataset, DatasetQueryParams, Task } from '@/types'
+import type { Dataset, DatasetQueryParams } from '@/types'
 import { datasetApi } from '@/api/dataset'
 import { checkLineageDeletable } from '@/api/lineage'
 
@@ -261,9 +261,6 @@ const router = useRouter()
 
 // 加载状态
 const loading = ref(false)
-
-// 搜索关键词
-const searchKeyword = ref('')
 
 // 数据集列表
 const datasetList = ref<Dataset[]>([])
@@ -427,7 +424,6 @@ const handleRun = async (row: Dataset) => {
 
 // 调度弹窗
 const scheduleDialogVisible = ref(false)
-const scheduleFormRef = ref()
 const scheduleLoading = ref(false)
 const currentScheduleDataset = ref<Dataset | null>(null)
 const scheduleForm = reactive<{

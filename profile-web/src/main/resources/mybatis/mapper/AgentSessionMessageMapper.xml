@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.data.profile.web.dao.AgentSessionMessageMapper">
+  <resultMap id="BaseResultMap" type="com.data.profile.web.model.AgentSessionMessage">
+    <id column="id" jdbcType="BIGINT" property="id" />
+    <result column="session_id" jdbcType="VARCHAR" property="sessionId" />
+    <result column="role" jdbcType="VARCHAR" property="role" />
+    <result column="content" jdbcType="LONGVARCHAR" property="content" />
+    <result column="trace" jdbcType="LONGVARCHAR" property="trace" />
+    <result column="turn_no" jdbcType="INTEGER" property="turnNo" />
+    <result column="gmt_create" jdbcType="TIMESTAMP" property="gmtCreate" />
+  </resultMap>
+  <sql id="Base_Column_List">
+    id, session_id, role, content, trace, turn_no, gmt_create
+  </sql>
+
+  <insert id="insert" parameterType="com.data.profile.web.model.AgentSessionMessage">
+    insert into profile_agent_session_message (session_id, role, content,
+        trace, turn_no
+    )
+    values (#{sessionId,jdbcType=VARCHAR}, #{role,jdbcType=VARCHAR}, #{content,jdbcType=LONGVARCHAR},
+            #{trace,jdbcType=LONGVARCHAR}, #{turnNo,jdbcType=INTEGER}
+           )
+  </insert>
+
+  <select id="selectBySessionId" parameterType="java.lang.String" resultMap="BaseResultMap">
+    select
+      <include refid="Base_Column_List" />
+    from profile_agent_session_message
+    where session_id = #{sessionId,jdbcType=VARCHAR}
+    order by turn_no asc, id asc
+  </select>
+
+  <select id="selectRecent" resultMap="BaseResultMap">
+    select
+      <include refid="Base_Column_List" />
+    from profile_agent_session_message
+    where session_id = #{sessionId,jdbcType=VARCHAR}
+    order by turn_no desc, id desc
+    limit #{limit,jdbcType=INTEGER}
+  </select>
+
+  <select id="maxTurnNo" parameterType="java.lang.String" resultType="java.lang.Integer">
+    select ifnull(max(turn_no), 0)
+    from profile_agent_session_message
+    where session_id = #{sessionId,jdbcType=VARCHAR}
+  </select>
+
+  <delete id="deleteBySessionId" parameterType="java.lang.String">
+    delete from profile_agent_session_message
+    where session_id = #{sessionId,jdbcType=VARCHAR}
+  </delete>
+
+  <delete id="deleteBySessionIds">
+    delete from profile_agent_session_message
+    where session_id in
+    <foreach collection="sessionIds" item="sessionId" open="(" separator="," close=")">
+      #{sessionId,jdbcType=VARCHAR}
+    </foreach>
+  </delete>
+
+</mapper>

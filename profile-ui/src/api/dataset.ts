@@ -1,5 +1,5 @@
 import request from '@/utils/request'
-import type { Dataset, DatasetQueryParams, Task, ApiResponse } from '@/types'
+import type { Dataset, DatasetQueryParams, DatasetField, Task, ApiResponse } from '@/types'
 
 export const datasetApi = {
   // 获取数据集列表
@@ -53,5 +53,15 @@ export const datasetApi = {
   // 配置数据集调度
   configureSchedule: (datasetId: string, data: any) => {
     return request.put<ApiResponse<any>>(`/dataset/${datasetId}/schedule`, data)
+  },
+
+  // 刷新数据集字段（重新从数据源拉取最新表结构）
+  // 注意：需后端提供对应接口 POST /dataset/refresh-fields
+  refresh: (datasourceId: string, datasetId: string, tableName: string) => {
+    return request.post<ApiResponse<DatasetField[]>>('/dataset/refresh-fields', {
+      datasource_id: datasourceId,
+      dataset_id: datasetId,
+      table_name: tableName
+    })
   }
 }

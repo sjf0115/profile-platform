@@ -380,20 +380,6 @@ const getLabelTypeName = (type?: string | number) => {
   return item?.name || '-'
 }
 
-// 获取数据类型名称
-const getDataTypeName = (type?: number) => {
-  if (!type) return '-'
-  const item = labelConfig.data_type.find(t => t.id === type)
-  return item?.name || '-'
-}
-
-// 获取分布类型名称
-const getDistTypeName = (type?: number) => {
-  if (!type) return '-'
-  const item = labelConfig.dist_type.find(t => t.id === type)
-  return item?.name || '-'
-}
-
 // 获取创建方式名称
 const getSourceTypeName = (type?: number) => {
   if (!type) return '-'
@@ -650,24 +636,6 @@ const handleEdit = (row: Label) => {
     default:
       ElMessage.warning('未知标签类型，无法编辑')
   }
-}
-
-// 筛选标签
-const handleFilter = (row: Label) => {
-  // TODO: 打开筛选弹窗
-  ElMessage.info('筛选功能开发中')
-}
-
-// 授权标签
-const handleAuthorize = (row: Label) => {
-  // TODO: 打开授权弹窗
-  ElMessage.info('授权功能开发中')
-}
-
-// 更新标签
-const handleUpdate = (row: Label) => {
-  // TODO: 调用更新接口
-  ElMessage.info('更新功能开发中')
 }
 
 // 删除标签

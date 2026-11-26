@@ -85,7 +85,7 @@ public class DatasetService {
         List<Dataset> datasets = datasetMapper.selectByParams(dataset);
         List<DatasetDTO> dtos = new ArrayList<>();
         for (Dataset ds : datasets) {
-            DatasetDTO datasetDTO = DatasetConverter.do2dto(dataset);
+            DatasetDTO datasetDTO = DatasetConverter.do2dto(ds);
             // 填充字段
             List<DatasetField> fields = datasetFieldService.getListByDatasetId(ds.getDatasetId());
             List<DatasetFieldDTO> datasetFields = new ArrayList<>();

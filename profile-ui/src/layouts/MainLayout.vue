@@ -28,6 +28,15 @@
         >
           标签管理
         </div>
+
+        <!-- AI 助手 - 无下拉 -->
+        <div 
+          class="nav-item"
+          :class="{ active: activeTopNav === '/agent' }"
+          @click="router.push('/agent')"
+        >
+          AI 助手
+        </div>
         
         <!-- 用户洞察 - 有下拉 -->
         <el-dropdown class="nav-dropdown" trigger="hover" popper-class="nav-dropdown-popper">
@@ -374,7 +383,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { 
   DataLine, ArrowDown, Bell, QuestionFilled, Setting, Grid, User, UserFilled,
-  View, Filter, DataAnalysis, Promotion, TrendCharts, Timer, Switch, PieChart, Share, Connection,
+  Filter, DataAnalysis, Promotion, TrendCharts, Timer, Switch, PieChart, Share, Connection,
   Coin, FolderOpened, CollectionTag, Cpu, List, Lock
 } from '@element-plus/icons-vue'
 import { getLoginUser, removeToken } from '@/utils/auth'
@@ -400,6 +409,7 @@ const displayName = computed(() => {
 const activeTopNav = computed(() => {
   const path = route.path
   if (path.startsWith('/home')) return '/home'
+  if (path.startsWith('/agent')) return '/agent'
   if (path.startsWith('/label-market')) return '/label-market'
   if (path.startsWith('/insight')) return '/insight'
   if (path.startsWith('/group')) return '/group'
@@ -418,13 +428,8 @@ const activeTopNav = computed(() => {
 
 // 是否显示侧边栏
 const showSidebar = computed(() => {
-  // 首页和标签管理不显示侧边栏，其他页面显示
-  return !route.path.startsWith('/home') && !route.path.startsWith('/label')
-})
-
-// 当前是否是设置页面
-const isSettingsPage = computed(() => {
-  return route.path.startsWith('/settings')
+  // 首页、标签管理、AI 助手不显示侧边栏，其他页面显示
+  return !route.path.startsWith('/home') && !route.path.startsWith('/label') && !route.path.startsWith('/agent')
 })
 
 // 打开帮助文档

@@ -505,11 +505,6 @@ const fetchEventList = async () => {
   ]
 }
 
-// 切换规则组展开/折叠
-const toggleGroup = (group: RuleGroup) => {
-  group.expanded = !group.expanded
-}
-
 // 切换所有规则组间的逻辑（只有一个）
 const toggleGroupsLogic = () => {
   groupsLogic.value = groupsLogic.value === 'AND' ? 'OR' : 'AND'
@@ -531,12 +526,6 @@ const addRuleGroup = () => {
   }
   ruleGroups.value.push(newGroup)
   addRuleToGroup(newGroup, 'tag')
-}
-
-// 删除规则组
-const deleteRuleGroup = (index: number) => {
-  ruleGroups.value.splice(index, 1)
-  updateModelValue()
 }
 
 // 添加规则到组
@@ -743,7 +732,6 @@ const convertToBackendRule = (rule: GroupRule) => {
       }
 
     case 'sequence':
-      const seqTimePeriod = convertTimePeriod(rule.time_range)
       return {
         ...baseRule,
         events: (rule.sequence_events || []).map(seq => ({
@@ -1002,25 +990,6 @@ const mapBackendOperatorToFrontend = (op?: string): string => {
     'not_contains': 'not_contains'
   }
   return map[op || ''] || 'eq'
-}
-
-/**
- * 解析时间范围
- */
-const parseTimeRange = (timeRange?: any): [Date, Date] | undefined => {
-  if (!timeRange || !Array.isArray(timeRange) || timeRange.length !== 2) {
-    return undefined
-  }
-  try {
-    const start = new Date(timeRange[0])
-    const end = new Date(timeRange[1])
-    if (isNaN(start.getTime()) || isNaN(end.getTime())) {
-      return getYesterdayRange()
-    }
-    return [start, end]
-  } catch {
-    return getYesterdayRange()
-  }
 }
 
 defineExpose({

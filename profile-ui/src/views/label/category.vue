@@ -218,7 +218,7 @@ const parentCategoryName = computed(() => {
 // 新增子类目
 const handleAddSub = (row: LabelCategory) => {
   isEdit.value = false
-  const level = (row.level || 1) + 1
+  const level = (row.category_level || 1) + 1
   dialogTitle.value = `新增${level}级类目`
   formData.value = {
     category_id: '',
@@ -262,7 +262,7 @@ const handleEdit = (item: LabelCategory) => {
   formData.value = {
     category_id: item.category_id,
     category_name: item.category_name,
-    category_level: item.level || 1,
+    category_level: item.category_level || 1,
     parent_category_id: item.parent_category_id || '',
   }
   dialogVisible.value = true
@@ -298,7 +298,7 @@ const handleSave = async () => {
 // 删除类目
 const handleDelete = (item: LabelCategory) => {
   // 默认一级类目不能删除
-  if (item.level === 1 && item.category_name === '未分类') {
+  if (item.category_level === 1 && item.category_name === '未分类') {
     ElMessage.warning('默认类目不能删除')
     return
   }

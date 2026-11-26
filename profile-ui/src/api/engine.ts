@@ -1,9 +1,5 @@
 import request from '@/utils/request'
 import type { ApiResponse, Engine, EngineQueryParams, EngineTypeItem } from '@/types'
-import { mockResponse } from './mock'
-
-// 是否使用 Mock 数据
-const USE_MOCK = false
 
 // 计算引擎相关接口
 export const engineApi = {
@@ -49,6 +45,11 @@ export const engineApi = {
   // 获取默认引擎
   getDefault: () => {
     return request.get<ApiResponse<Engine | null>>('/engine/default')
+  },
+
+  // 设置默认引擎
+  setDefault: (engine_id: string) => {
+    return request.post<ApiResponse<string>>(`/engine/${engine_id}/set-default`)
   },
 
   // 获取引擎类型列表

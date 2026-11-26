@@ -30,8 +30,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
-import { Document, CircleCheck } from '@element-plus/icons-vue'
+import { ref, computed } from 'vue'
+import { CircleCheck } from '@element-plus/icons-vue'
 import GroupRuleConfig from './GroupRuleConfig.vue'
 
 const props = withDefaults(defineProps<{

@@ -307,12 +307,6 @@ const ruleForm = reactive<{ rule_groups?: any[] }>({
   rule_groups: []
 })
 
-// 是否显示预估人数（有规则时才显示）
-const showEstimate = computed(() => {
-  const groups = ruleForm.rule_groups || []
-  return groups.some(group => group.rules && group.rules.length > 0)
-})
-
 // 获取实体标识列表
 const fetchEntityIdentifierList = async () => {
   try {

@@ -331,7 +331,7 @@ const insertTableName = (tableName: string) => {
 }
 
 // 点击字段
-const handleFieldClick = (table: Dataset, field: DatasetField) => {
+const handleFieldClick = (_table: Dataset, field: DatasetField) => {
   if (field.entity_field) {
     insertTextAtCursor(`${field.field_name} AS entity_id`)
   } else {

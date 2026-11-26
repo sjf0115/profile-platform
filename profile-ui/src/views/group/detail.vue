@@ -114,7 +114,6 @@ const groupId = route.params.id as string
 const groupInfo = ref<Partial<Group>>({})
 const groupRule = ref<any>(null)
 const loading = ref(false)
-const ruleDisplayRef = ref()
 
 // 规则区域标题
 const ruleSectionTitle = computed(() => {

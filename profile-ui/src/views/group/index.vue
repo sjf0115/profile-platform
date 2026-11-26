@@ -131,7 +131,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, onMounted } from 'vue'
+import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Search, QuestionFilled, More } from '@element-plus/icons-vue'
@@ -178,7 +178,7 @@ const fetchGroupList = async () => {
     
     const res = await groupApi.getList(params)
     groupList.value = res.data.data || []
-    total.value = res.data.total || 0
+    total.value = groupList.value.length
   } catch (error) {
     console.error('获取群组列表失败:', error)
     ElMessage.error('获取群组列表失败')
@@ -247,7 +247,7 @@ const handleAnalyze = (row: Group) => {
   router.push(`/group/analysis/live?group_id=${row.group_id}`)
 }
 
-const handlePush = (row: Group) => {
+const handlePush = (_row: Group) => {
   ElMessage.info('投递功能开发中')
 }
 
@@ -272,16 +272,12 @@ const handleExecute = async (row: Group) => {
   }
 }
 
-const handleDownload = (row: Group) => {
+const handleDownload = (_row: Group) => {
   ElMessage.info('下载功能开发中')
 }
 
-const handleCopy = (row: Group) => {
+const handleCopy = (_row: Group) => {
   ElMessage.info('复制功能开发中')
-}
-
-const handleViewUsers = (row: Group) => {
-  ElMessage.info('查看用户列表功能开发中')
 }
 
 const handleDelete = async (row: Group) => {
@@ -302,21 +298,12 @@ const handleDelete = async (row: Group) => {
 }
 
 // 工具函数
-const formatDate = (dateStr?: string) => {
-  if (!dateStr) return '-'
-  return new Date(dateStr).toLocaleDateString()
-}
-
 const formatDateTime = (dateStr?: string) => {
   if (!dateStr) return '-'
   const date = new Date(dateStr)
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
 }
 
-const getEntityName = (entityId?: string) => {
-  // 实际应该从实体列表中获取名称
-  return entityId ? '主体1' : '-'
-}
 
 // 群组状态
 const getStatusType = (status?: number) => {

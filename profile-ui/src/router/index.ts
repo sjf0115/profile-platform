@@ -31,6 +31,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '首页' },
       },
       {
+        path: 'agent',
+        name: 'AgentAssistant',
+        component: () => import('@/views/agent/index.vue'),
+        meta: { title: 'AI 助手' },
+      },
+      {
         path: 'project',
         name: 'Project',
         redirect: '/project/datasource',
