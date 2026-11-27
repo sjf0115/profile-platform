@@ -13,7 +13,14 @@ import type { ApiResponse } from '@/types'
  * - error：出错
  */
 export type AgentStreamEvent =
-  | { type: 'session'; sessionId: string }
+  | {
+      type: 'session'
+      sessionId: string
+      /** 本轮用户消息序号（编辑重发定位用） */
+      userTurnNo?: number
+      /** 本轮助手消息序号 */
+      assistantTurnNo?: number
+    }
   | { type: 'delta'; content: string }
   | { type: 'tool'; name: string }
   | { type: 'tool_result'; name: string; state: string }
@@ -35,6 +42,8 @@ export interface ChatStreamHandlers {
 export interface ChatPayload {
   message: string
   session_id?: string
+  /** 重新生成：复用会话最后一条用户消息重跑，此时 message 可为空 */
+  regenerate?: boolean
 }
 
 /**
@@ -134,21 +143,42 @@ export interface HistoryToolStep {
 export interface HistoryTurn {
   role: 'user' | 'assistant'
   content: string
+  /** 助手消息状态：ok-正常, stopped-用户中断, error-失败 */
+  status?: 'ok' | 'stopped' | 'error'
+  /** 消息序号（编辑历史消息后截断重发用） */
+  turn_no?: number
   tools: HistoryToolStep[]
 }
 
 /** AI 助手会话管理 API（MySQL 持久化会话） */
 export const agentSessionApi = {
-  /** 当前用户会话列表（按最后活跃时间倒序） */
-  listSessions: () => request.get<ApiResponse<AgentSessionInfo[]>>('/agent/sessions'),
+  /** 当前用户会话列表（按最后活跃时间倒序；keyword 非空时按标题搜索） */
+  listSessions: (keyword?: string) =>
+    request.get<ApiResponse<AgentSessionInfo[]>>('/agent/sessions', {
+      params: keyword ? { keyword } : undefined,
+    }),
 
   /** 会话历史回放（含工具轨迹） */
   getHistory: (sessionId: string) =>
     request.get<ApiResponse<HistoryTurn[]>>(`/agent/sessions/${sessionId}/history`),
 
+  /** 重命名会话标题 */
+  renameSession: (sessionId: string, title: string) =>
+    request.put<ApiResponse<boolean>>(
+      `/agent/sessions/${sessionId}/title`,
+      null,
+      { params: { title } }
+    ),
+
   /** 删除单个会话 */
   deleteSession: (sessionId: string) =>
     request.delete<ApiResponse<boolean>>(`/agent/sessions/${sessionId}`),
+
+  /** 截断会话：删除 turn_no >= fromTurn 的全部消息（编辑历史消息后重发前调用） */
+  truncateMessages: (sessionId: string, fromTurn: number) =>
+    request.delete<ApiResponse<boolean>>(`/agent/sessions/${sessionId}/messages`, {
+      params: { fromTurn },
+    }),
 
   /** 清空当前用户全部会话 */
   clearSessions: () => request.delete<ApiResponse<boolean>>('/agent/sessions'),

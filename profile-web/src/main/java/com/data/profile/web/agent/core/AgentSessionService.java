@@ -1,6 +1,7 @@
 package com.data.profile.web.agent.core;
 
 import com.data.profile.common.utils.JSONUtils;
+import com.data.profile.web.agent.dto.AgentChatTurn;
 import com.data.profile.web.agent.dto.HistoryTurnVO;
 import com.data.profile.web.agent.dto.SessionVO;
 import com.data.profile.web.dao.AgentSessionMapper;
@@ -13,6 +14,7 @@ import io.agentscope.core.message.UserMessage;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import javax.annotation.Resource;
 import java.util.ArrayList;
@@ -46,6 +48,13 @@ public class AgentSessionService {
     private static final String ROLE_USER = "user";
     /** 消息角色：助手 */
     private static final String ROLE_ASSISTANT = "assistant";
+
+    /** 助手消息状态：正常 */
+    public static final String STATUS_OK = "ok";
+    /** 助手消息状态：用户中断 */
+    public static final String STATUS_STOPPED = "stopped";
+    /** 助手消息状态：失败 */
+    public static final String STATUS_ERROR = "error";
 
     @Resource
     private AgentSessionMapper agentSessionMapper;
@@ -94,15 +103,17 @@ public class AgentSessionService {
      * 落盘用户消息。
      */
     public void saveUserTurn(String sessionId, String content, int turnNo) {
-        insertMessage(sessionId, ROLE_USER, content, null, turnNo);
+        insertMessage(sessionId, ROLE_USER, content, null, STATUS_OK, turnNo);
     }
 
     /**
-     * 落盘助手回复（携带工具调用轨迹）。
+     * 落盘助手回复（携带工具调用轨迹与状态）。
      */
-    public void saveAssistantTurn(String sessionId, String content, List<HistoryTurnVO.ToolStep> trace, int turnNo) {
+    public void saveAssistantTurn(String sessionId, String content, List<HistoryTurnVO.ToolStep> trace,
+                                  int turnNo, String status) {
         String traceJson = (trace == null || trace.isEmpty()) ? null : JSONUtils.toJsonString(trace);
-        insertMessage(sessionId, ROLE_ASSISTANT, content, traceJson, turnNo);
+        insertMessage(sessionId, ROLE_ASSISTANT, content, traceJson,
+                StringUtils.defaultIfBlank(status, STATUS_OK), turnNo);
     }
 
     /**
@@ -129,10 +140,10 @@ public class AgentSessionService {
     }
 
     /**
-     * 当前用户会话列表（按最后活跃时间倒序）。
+     * 当前用户会话列表（按最后活跃时间倒序；keyword 非空时按标题模糊过滤）。
      */
-    public List<SessionVO> listSessions(String userId) {
-        List<AgentSession> sessions = agentSessionMapper.selectByUserId(userId);
+    public List<SessionVO> listSessions(String userId, String keyword) {
+        List<AgentSession> sessions = agentSessionMapper.selectByUserId(userId, StringUtils.trimToNull(keyword));
         if (sessions == null || sessions.isEmpty()) {
             return new ArrayList<>();
         }
@@ -162,6 +173,8 @@ public class AgentSessionService {
             HistoryTurnVO vo = new HistoryTurnVO();
             vo.setRole(m.getRole());
             vo.setContent(m.getContent());
+            vo.setStatus(m.getStatus());
+            vo.setTurnNo(m.getTurnNo());
             vo.setTools(StringUtils.isBlank(m.getTrace())
                     ? new ArrayList<>()
                     : JSONUtils.toList(m.getTrace(), HistoryTurnVO.ToolStep.class));
@@ -174,6 +187,7 @@ public class AgentSessionService {
      *
      * @return 是否删除成功
      */
+    @Transactional(rollbackFor = Exception.class)
     public boolean deleteSession(String sessionId, String userId) {
         if (!isOwned(sessionId, userId)) {
             return false;
@@ -186,8 +200,9 @@ public class AgentSessionService {
     /**
      * 清空当前用户全部会话。
      */
+    @Transactional(rollbackFor = Exception.class)
     public boolean clearUserSessions(String userId) {
-        List<AgentSession> sessions = agentSessionMapper.selectByUserId(userId);
+        List<AgentSession> sessions = agentSessionMapper.selectByUserId(userId, null);
         if (sessions != null && !sessions.isEmpty()) {
             List<String> ids = sessions.stream()
                     .map(AgentSession::getSessionId)
@@ -195,6 +210,82 @@ public class AgentSessionService {
             agentSessionMessageMapper.deleteBySessionIds(ids);
         }
         agentSessionMapper.deleteByUserId(userId);
+        return true;
+    }
+
+    /**
+     * 重命名会话标题（带归属校验）。
+     *
+     * @return 是否成功；会话不存在或归属他人时返回 false
+     */
+    public boolean renameSession(String sessionId, String userId, String title) {
+        if (!isOwned(sessionId, userId)) {
+            return false;
+        }
+        String clean = StringUtils.trimToEmpty(title);
+        if (clean.isEmpty()) {
+            return false;
+        }
+        agentSessionMapper.updateTitle(sessionId,
+                clean.length() <= TITLE_MAX_LENGTH * 2 ? clean : clean.substring(0, TITLE_MAX_LENGTH * 2));
+        return true;
+    }
+
+    /**
+     * 内部更新标题（LLM 自动生成用，无归属校验，仅由服务内部异步调用）。
+     */
+    public void updateTitleInternal(String sessionId, String title) {
+        if (StringUtils.isBlank(title)) {
+            return;
+        }
+        String clean = title.trim();
+        agentSessionMapper.updateTitle(sessionId,
+                clean.length() <= TITLE_MAX_LENGTH ? clean : clean.substring(0, TITLE_MAX_LENGTH));
+    }
+
+    /**
+     * 会话首条用户消息正文（生成语义标题用）。
+     */
+    public String getFirstUserContent(String sessionId) {
+        return agentSessionMessageMapper.selectFirstUserContent(sessionId);
+    }
+
+    /**
+     * 准备「重新生成」轮次：校验归属 → 删除最后一条助手回复 → 定位最后一条用户消息序号。
+     * 返回的 {@link AgentChatTurn} 复用已有用户消息（不重复落盘），助手序号 = 用户序号 + 1。
+     *
+     * @return 轮次句柄；无可重新生成的用户消息时返回 {@code null}
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public AgentChatTurn prepareRegenerateTurn(String sessionId, String userId) {
+        if (!isOwned(sessionId, userId)) {
+            return null;
+        }
+        Integer lastUserTurn = agentSessionMessageMapper.selectLastUserTurnNo(sessionId);
+        if (lastUserTurn == null || lastUserTurn == 0) {
+            return null;
+        }
+        // 删除旧的助手回复（可能多条，逐条删至最后一条用户消息之后无助手消息）
+        agentSessionMessageMapper.deleteLastAssistant(sessionId);
+        touch(sessionId);
+        return new AgentChatTurn(sessionId, lastUserTurn, lastUserTurn + 1);
+    }
+
+    /**
+     * 截断会话：删除 turn_no >= 指定值的全部消息（编辑历史消息后重发前调用），带归属校验。
+     *
+     * @return 是否成功；会话不存在或归属他人时返回 false
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public boolean truncateFromTurn(String sessionId, String userId, int turnNo) {
+        if (!isOwned(sessionId, userId)) {
+            return false;
+        }
+        if (turnNo <= 0) {
+            return false;
+        }
+        agentSessionMessageMapper.deleteFromTurn(sessionId, turnNo);
+        touch(sessionId);
         return true;
     }
 
@@ -218,12 +309,13 @@ public class AgentSessionService {
                 .build());
     }
 
-    private void insertMessage(String sessionId, String role, String content, String trace, int turnNo) {
+    private void insertMessage(String sessionId, String role, String content, String trace, String status, int turnNo) {
         agentSessionMessageMapper.insert(AgentSessionMessage.builder()
                 .sessionId(sessionId)
                 .role(role)
                 .content(content)
                 .trace(trace)
+                .status(status)
                 .turnNo(turnNo)
                 .build());
     }

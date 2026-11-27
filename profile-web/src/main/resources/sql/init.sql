@@ -741,9 +741,16 @@ CREATE TABLE IF NOT EXISTS `profile_agent_session_message`(
     `session_id` VARCHAR(64) NOT NULL COMMENT '会话ID',
     `role` VARCHAR(16) NOT NULL COMMENT '消息角色: user-用户消息, assistant-助手回复',
     `content` LONGTEXT COMMENT '消息正文',
-    `trace` TEXT COMMENT '工具调用轨迹JSON: [{"name":"...","state":"success|error"}]',
+    `trace` TEXT COMMENT '工具调用轨迹JSON: [{"name":"...","state":"success|error","args":"入参摘要"}]',
+    `status` VARCHAR(16) NOT NULL DEFAULT 'ok' COMMENT '助手消息状态: ok-正常, stopped-用户中断, error-失败',
     `turn_no` INT NOT NULL COMMENT '消息序号(会话内递增)',
     `gmt_create` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     PRIMARY KEY (`id`),
     KEY `idx_session_turn` (`session_id`, `turn_no`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='画像-AI助手会话消息';
+
+-- ==============================
+-- 已部署库的增量升级（仅首次执行；若列已存在会报错，可忽略）
+-- ==============================
+ALTER TABLE `profile_agent_session_message`
+    ADD COLUMN `status` VARCHAR(16) NOT NULL DEFAULT 'ok' COMMENT '助手消息状态: ok-正常, stopped-用户中断, error-失败' AFTER `trace`;

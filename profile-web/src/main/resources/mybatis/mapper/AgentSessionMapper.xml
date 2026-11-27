@@ -31,6 +31,12 @@
     where session_id = #{sessionId,jdbcType=VARCHAR}
   </update>
 
+  <update id="updateTitle">
+    update profile_agent_session
+    set title = #{title,jdbcType=VARCHAR}
+    where session_id = #{sessionId,jdbcType=VARCHAR}
+  </update>
+
   <select id="selectBySessionId" parameterType="java.lang.String" resultMap="BaseResultMap">
     select
       <include refid="Base_Column_List" />
@@ -38,11 +44,14 @@
     where session_id = #{sessionId,jdbcType=VARCHAR}
   </select>
 
-  <select id="selectByUserId" parameterType="java.lang.String" resultMap="BaseResultMap">
+  <select id="selectByUserId" resultMap="BaseResultMap">
     select
       <include refid="Base_Column_List" />
     from profile_agent_session
     where user_id = #{userId,jdbcType=VARCHAR}
+    <if test="keyword != null and keyword != ''">
+      and title like concat('%', #{keyword,jdbcType=VARCHAR}, '%')
+    </if>
     order by last_active_at desc, id desc
   </select>
 

@@ -25,12 +25,18 @@ import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.scheduler.Schedulers;
 
+import javax.annotation.PreDestroy;
 import javax.annotation.Resource;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
@@ -59,9 +65,31 @@ public class AgentChatController {
 
     /** SSE 超时时间：5 分钟 */
     private static final long SSE_TIMEOUT = 5 * 60 * 1000L;
+    /** 心跳间隔：20 秒（防中间代理提前掉空闲连接） */
+    private static final long HEARTBEAT_SECONDS = 20L;
+    /** 单条消息最大长度 */
+    private static final int MAX_MESSAGE_LENGTH = 8000;
+    /** 每用户每分钟最大对话次数 */
+    private static final int RATE_LIMIT_PER_MINUTE = 20;
 
     @Resource
     private ProfileAgentService profileAgentService;
+
+    /** 用户级固定窗口限流计数 */
+    private final Map<String, RateWindow> rateLimits = new ConcurrentHashMap<>();
+
+    /** SSE 心跳定时线程池 */
+    private final ScheduledExecutorService heartbeatScheduler =
+            Executors.newScheduledThreadPool(2, r -> {
+                Thread t = new Thread(r, "agent-sse-heartbeat");
+                t.setDaemon(true);
+                return t;
+            });
+
+    @PreDestroy
+    public void shutdown() {
+        heartbeatScheduler.shutdownNow();
+    }
 
     @PostMapping(value = "/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter chat(@RequestBody ChatRequest request) {
@@ -77,60 +105,143 @@ public class AgentChatController {
             return emitter;
         }
 
-        if (request == null || StringUtils.isBlank(request.getMessage())) {
-            sendError(emitter, "消息内容不能为空");
+        // 2. 用户级限流（调用付费 LLM，防滥用）
+        String userId = userContext.getUser().getUserId();
+        if (!tryAcquireRate(userId)) {
+            sendError(emitter, "请求过于频繁，请稍后再试");
             emitter.complete();
             return emitter;
         }
 
-        String message = request.getMessage();
+        boolean regenerate = request != null && request.isRegenerate();
+        String message = request == null ? null : request.getMessage();
+        if (!regenerate) {
+            if (StringUtils.isBlank(message)) {
+                sendError(emitter, "消息内容不能为空");
+                emitter.complete();
+                return emitter;
+            }
+            if (message.length() > MAX_MESSAGE_LENGTH) {
+                sendError(emitter, "消息过长（上限 " + MAX_MESSAGE_LENGTH + " 字），请精简后重试");
+                emitter.complete();
+                return emitter;
+            }
+        }
 
-        // 2. 开启轮次：解析/创建会话并落盘用户消息（会话已 MySQL 持久化）
+        // 3. 开启轮次：普通对话落盘用户消息；重新生成复用最后一条用户消息并清理旧回复
         AgentChatTurn turn;
         try {
-            turn = profileAgentService.beginTurn(request.getSessionId(), message, userContext);
+            turn = regenerate
+                    ? profileAgentService.beginRegenerateTurn(request.getSessionId(), userContext)
+                    : profileAgentService.beginTurn(request.getSessionId(), message, userContext);
         } catch (Exception e) {
-            log.error("AI 助手开启轮次失败: sessionId={}", request.getSessionId(), e);
+            log.error("AI 助手开启轮次失败: sessionId={}", request == null ? null : request.getSessionId(), e);
             sendError(emitter, StringUtils.defaultIfBlank(e.getMessage(), "开启对话失败"));
+            emitter.complete();
+            return emitter;
+        }
+        if (turn == null) {
+            sendError(emitter, "没有可重新生成的消息");
             emitter.complete();
             return emitter;
         }
         String sessionId = turn.getSessionId();
 
-        // 3. 首个事件回传真实 sessionId，便于前端续接会话
-        send(emitter, event("session").put("sessionId", sessionId).build());
+        // 4. 首个事件回传真实 sessionId 与轮次序号，便于前端续接会话及编辑重发定位
+        send(emitter, event("session").put("sessionId", sessionId)
+                .put("userTurnNo", turn.getUserTurnNo())
+                .put("assistantTurnNo", turn.getAssistantTurnNo()).build());
 
         AtomicBoolean completed = new AtomicBoolean(false);
-        Flux<AgentEvent> flux = profileAgentService.continueTurn(turn, userContext);
+        // 5. 心跳：长工具调用期间定期发送 SSE 注释帧，防代理掉线
+        ScheduledFuture<?> ping = heartbeatScheduler.scheduleAtFixedRate(
+                () -> sendComment(emitter), HEARTBEAT_SECONDS, HEARTBEAT_SECONDS, TimeUnit.SECONDS);
 
-        Disposable disposable = flux
-                .subscribeOn(Schedulers.boundedElastic())
-                .subscribe(
-                        ev -> handleEvent(emitter, ev),
-                        err -> {
-                            log.error("AI 助手对话流异常: sessionId={}", sessionId, err);
-                            if (completed.compareAndSet(false, true)) {
-                                sendError(emitter, StringUtils.defaultIfBlank(err.getMessage(), "对话处理失败"));
-                                emitter.complete();
+        try {
+            Flux<AgentEvent> flux = profileAgentService.continueTurn(turn, userContext);
+            Disposable disposable = flux
+                    .subscribeOn(Schedulers.boundedElastic())
+                    .subscribe(
+                            ev -> handleEvent(emitter, ev),
+                            err -> {
+                                log.error("AI 助手对话流异常: sessionId={}", sessionId, err);
+                                ping.cancel(false);
+                                if (completed.compareAndSet(false, true)) {
+                                    sendError(emitter, StringUtils.defaultIfBlank(err.getMessage(), "对话处理失败"));
+                                    emitter.complete();
+                                }
+                            },
+                            () -> {
+                                ping.cancel(false);
+                                if (completed.compareAndSet(false, true)) {
+                                    send(emitter, event("done").build());
+                                    emitter.complete();
+                                }
                             }
-                        },
-                        () -> {
-                            if (completed.compareAndSet(false, true)) {
-                                send(emitter, event("done").build());
-                                emitter.complete();
-                            }
-                        }
-                );
+                    );
 
-        // 4. 客户端断开/超时/完成时释放订阅
-        emitter.onCompletion(disposable::dispose);
-        emitter.onTimeout(() -> {
-            disposable.dispose();
-            emitter.complete();
-        });
-        emitter.onError(t -> disposable.dispose());
+            // 6. 客户端断开/超时/完成时取消心跳并释放订阅
+            emitter.onCompletion(() -> {
+                ping.cancel(false);
+                disposable.dispose();
+            });
+            emitter.onTimeout(() -> {
+                ping.cancel(false);
+                disposable.dispose();
+                emitter.complete();
+            });
+            emitter.onError(t -> {
+                ping.cancel(false);
+                disposable.dispose();
+            });
+        } catch (Exception e) {
+            // 订阅前异常：释放会话并发锁与心跳，避免死锁
+            ping.cancel(false);
+            profileAgentService.releaseSession(sessionId);
+            log.error("AI 助手订阅对话流失败: sessionId={}", sessionId, e);
+            if (completed.compareAndSet(false, true)) {
+                sendError(emitter, "对话处理失败");
+                emitter.complete();
+            }
+        }
 
         return emitter;
+    }
+
+    /**
+     * 用户级固定窗口限流（每分钟 {@link #RATE_LIMIT_PER_MINUTE} 次）。
+     */
+    private boolean tryAcquireRate(String userId) {
+        long now = System.currentTimeMillis();
+        RateWindow w = rateLimits.computeIfAbsent(userId, k -> new RateWindow());
+        synchronized (w) {
+            if (now - w.windowStart >= 60_000L) {
+                w.windowStart = now;
+                w.count = 0;
+            }
+            if (w.count >= RATE_LIMIT_PER_MINUTE) {
+                return false;
+            }
+            w.count++;
+            return true;
+        }
+    }
+
+    /**
+     * 发送 SSE 注释帧（:ping）作为心跳，前端解析时自动忽略非 data: 行。
+     */
+    private void sendComment(SseEmitter emitter) {
+        try {
+            emitter.send(SseEmitter.event().comment("ping"));
+        } catch (IOException | IllegalStateException e) {
+            // 连接已关闭，忽略（后续 onComplete/onError 会取消心跳）
+        }
+    }
+
+    /** 固定窗口限流计数单元。 */
+    private static final class RateWindow {
+        private long windowStart = System.currentTimeMillis();
+        private int count = 0;
     }
 
     private void handleEvent(SseEmitter emitter, AgentEvent ev) {

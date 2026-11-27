@@ -4,6 +4,14 @@
     <aside class="session-side">
       <div class="side-head">
         <el-button class="new-chat-btn" :icon="Plus" @click="handleNewSession">开启新对话</el-button>
+        <el-input
+          v-model="searchKeyword"
+          class="search-input"
+          size="small"
+          placeholder="搜索会话标题"
+          :prefix-icon="Search"
+          clearable
+        />
       </div>
       <div class="session-list">
         <template v-if="groupedSessions.length">
@@ -18,11 +26,14 @@
               @click="handleSwitchSession(s)"
             >
               <span class="session-title">{{ s.title }}</span>
-              <el-icon class="session-delete" @click.stop="handleDeleteSession(s)"><Delete /></el-icon>
+              <span class="session-ops">
+                <el-icon class="session-op" @click.stop="handleRenameSession(s)"><EditPen /></el-icon>
+                <el-icon class="session-op session-delete" @click.stop="handleDeleteSession(s)"><Delete /></el-icon>
+              </span>
             </div>
           </div>
         </template>
-        <div v-else class="session-empty">暂无历史会话</div>
+        <div v-else class="session-empty">{{ searchKeyword ? '未找到匹配会话' : '暂无历史会话' }}</div>
       </div>
     </aside>
 
@@ -61,8 +72,37 @@
       <div v-for="msg in messages" :key="msg.id" class="msg-row" :class="msg.role">
         <!-- 用户 -->
         <template v-if="msg.role === 'user'">
-          <div class="bubble user-bubble">{{ msg.content }}</div>
-          <el-avatar :size="34" class="avatar user-avatar">{{ userInitial }}</el-avatar>
+          <!-- 编辑态：就地编辑后重发 -->
+          <div v-if="msg.id === editingMsgId" class="edit-box">
+            <el-input
+              v-model="editText"
+              type="textarea"
+              :rows="2"
+              resize="none"
+              autofocus
+              @keydown="handleEditKeydown"
+            />
+            <div class="edit-actions">
+              <el-button size="small" @click="handleCancelEdit">取消</el-button>
+              <el-button
+                size="small"
+                type="primary"
+                :disabled="!editText.trim()"
+                @click="handleConfirmEdit(msg)"
+              >发送</el-button>
+            </div>
+          </div>
+          <!-- 展示态：气泡 + 悬停操作（复制 / 编辑） -->
+          <template v-else>
+            <div class="user-col">
+              <div class="bubble user-bubble">{{ msg.content }}</div>
+              <div class="user-actions">
+                <el-icon class="user-op" title="复制" @click="handleCopy(msg)"><CopyDocument /></el-icon>
+                <el-icon class="user-op" title="编辑" @click="handleEditUser(msg)"><EditPen /></el-icon>
+              </div>
+            </div>
+            <el-avatar :size="34" class="avatar user-avatar">{{ userInitial }}</el-avatar>
+          </template>
         </template>
 
         <!-- 助手 -->
@@ -86,42 +126,67 @@
                 <i></i><i></i><i></i>
               </span>
             </div>
+
+            <!-- 状态标记 + 操作栏（复制 / 重新生成） -->
+            <div v-if="!msg.loading" class="bot-actions">
+              <el-tag v-if="msg.status === 'stopped'" size="small" type="info" effect="plain">已停止</el-tag>
+              <el-tag
+                v-else-if="msg.status === 'error' || msg.error"
+                size="small"
+                type="danger"
+                effect="plain"
+              >回复失败</el-tag>
+              <el-button link size="small" :icon="CopyDocument" @click="handleCopy(msg)">复制</el-button>
+              <el-button
+                v-if="isLastAssistant(msg)"
+                link
+                size="small"
+                :icon="RefreshRight"
+                @click="handleRegenerate(msg)"
+              >重新生成</el-button>
+            </div>
           </div>
         </template>
       </div>
     </div>
 
-    <!-- 输入区 -->
+    <!-- 输入区（DeepSeek 形态：圆角容器内嵌输入 + 右下圆形发送/停止按钮） -->
     <div class="chat-footer">
-      <el-input
-        v-model="input"
-        type="textarea"
-        :rows="2"
-        resize="none"
-        :disabled="loading"
-        placeholder="输入你的需求，Enter 发送，Shift + Enter 换行"
-        @keydown="handleKeydown"
-      />
-      <div class="footer-actions">
-        <span class="tip">AI 生成的操作请在执行前确认，写操作会真实变更平台数据。</span>
-        <el-button
-          v-if="loading"
-          type="danger"
-          plain
-          :icon="CloseBold"
-          @click="handleStop"
-        >
-          停止
-        </el-button>
-        <el-button
-          v-else
-          type="primary"
-          :icon="Promotion"
-          :disabled="!input.trim()"
-          @click="handleSend"
-        >
-          发送
-        </el-button>
+      <div class="composer" :class="{ focused: composerFocused }">
+        <el-input
+          v-model="input"
+          type="textarea"
+          :rows="2"
+          resize="none"
+          :disabled="loading"
+          class="composer-input"
+          placeholder="输入你的需求，Enter 发送，Shift + Enter 换行"
+          @keydown="handleKeydown"
+          @focus="composerFocused = true"
+          @blur="composerFocused = false"
+        />
+        <div class="composer-bar">
+          <span class="tip">AI 生成的操作请在执行前确认，写操作会真实变更平台数据。</span>
+          <button
+            v-if="loading"
+            type="button"
+            class="round-btn stop"
+            title="停止生成"
+            @click="handleStop"
+          >
+            <span class="stop-square"></span>
+          </button>
+          <button
+            v-else
+            type="button"
+            class="round-btn send"
+            :disabled="!input.trim()"
+            title="发送"
+            @click="handleSend"
+          >
+            <el-icon><Promotion /></el-icon>
+          </button>
+        </div>
       </div>
     </div>
     </div>
@@ -131,10 +196,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  ChatDotRound, MagicStick, Plus, Promotion, CloseBold, Loading,
-  CircleCheckFilled, CircleCloseFilled, Delete,
+  ChatDotRound, MagicStick, Plus, Promotion, Loading,
+  CircleCheckFilled, CircleCloseFilled, Delete, Search, EditPen,
+  CopyDocument, RefreshRight,
 } from '@element-plus/icons-vue'
-import { ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { getLoginUser } from '@/utils/auth'
 import {
   streamChat, agentSessionApi,
@@ -161,6 +227,10 @@ interface ChatMsg {
   tools: ToolStep[]
   loading?: boolean
   error?: boolean
+  /** 助手消息状态：ok / stopped（已停止）/ error（失败） */
+  status?: 'ok' | 'stopped' | 'error'
+  /** 消息序号（编辑历史消息后截断重发用） */
+  turnNo?: number
 }
 
 const TOOL_LABELS: Record<string, string> = {
@@ -193,6 +263,12 @@ const input = ref('')
 const loading = ref(false)
 const sessionId = ref('')
 const scrollRef = ref<HTMLElement | null>(null)
+/** 输入容器聚焦态（高亮边框） */
+const composerFocused = ref(false)
+/** 正在编辑的用户消息 id（空串表示无） */
+const editingMsgId = ref('')
+/** 编辑框内容 */
+const editText = ref('')
 
 let abortController: AbortController | null = null
 let uid = 0
@@ -237,6 +313,7 @@ function handleNewSession() {
 
 // ===== 历史会话侧边栏 =====
 const sessions = ref<AgentSessionInfo[]>([])
+const searchKeyword = ref('')
 
 /** 侧边栏时间分组（DeepSeek 形态：今天 / 7 天内 / 30 天内 / 更早） */
 const groupedSessions = computed(() => {
@@ -260,11 +337,105 @@ const groupedSessions = computed(() => {
 
 async function loadSessions() {
   try {
-    const res = await agentSessionApi.listSessions()
+    const res = await agentSessionApi.listSessions(searchKeyword.value.trim() || undefined)
     sessions.value = res.data.data || []
   } catch {
     // 请求拦截器已统一提示
   }
+}
+
+// 搜索防抖（300ms）
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+watch(searchKeyword, () => {
+  if (searchTimer) clearTimeout(searchTimer)
+  searchTimer = setTimeout(loadSessions, 300)
+})
+
+/** 重命名会话（弹出输入框） */
+async function handleRenameSession(s: AgentSessionInfo) {
+  let value: string
+  try {
+    const res = await ElMessageBox.prompt('请输入新的会话标题', '重命名会话', {
+      inputValue: s.title,
+      confirmButtonText: '保存',
+      cancelButtonText: '取消',
+      inputValidator: (v: string) => (v && v.trim() ? true : '标题不能为空'),
+    })
+    value = res.value
+  } catch {
+    return
+  }
+  try {
+    await agentSessionApi.renameSession(s.session_id, value.trim())
+    s.title = value.trim()
+  } catch {
+    // 请求拦截器已统一提示
+  }
+}
+
+/** 判断是否为最后一条助手消息（仅最后一条可重新生成） */
+function isLastAssistant(msg: ChatMsg) {
+  const last = messages.value[messages.value.length - 1]
+  return !!last && last.id === msg.id && msg.role === 'assistant'
+}
+
+/** 复制消息内容（助手回复 / 用户消息通用） */
+async function handleCopy(msg: ChatMsg) {
+  if (!msg.content) {
+    ElMessage.warning('没有可复制的内容')
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(msg.content)
+    ElMessage.success('已复制到剪贴板')
+  } catch {
+    ElMessage.error('复制失败，请手动选择文本复制')
+  }
+}
+
+/** 进入用户消息编辑态 */
+function handleEditUser(msg: ChatMsg) {
+  if (loading.value) return
+  editingMsgId.value = msg.id
+  editText.value = msg.content
+  scrollToBottom()
+}
+
+/** 取消编辑 */
+function handleCancelEdit() {
+  editingMsgId.value = ''
+  editText.value = ''
+}
+
+/** 编辑框回车发送 */
+function handleEditKeydown(e: KeyboardEvent) {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault()
+    const msg = messages.value.find((m) => m.id === editingMsgId.value)
+    if (msg) handleConfirmEdit(msg)
+  }
+}
+
+/**
+ * 确认编辑：先截断后端该轮及之后的历史（保证模型上下文一致），
+ * 再在前端移除该消息及其后内容，最后以编辑后文本走正常发送流程重发。
+ */
+async function handleConfirmEdit(msg: ChatMsg) {
+  const text = editText.value.trim()
+  if (!text || loading.value) return
+  editingMsgId.value = ''
+  editText.value = ''
+  if (msg.turnNo != null && sessionId.value) {
+    try {
+      await agentSessionApi.truncateMessages(sessionId.value, msg.turnNo)
+    } catch {
+      return
+    }
+  }
+  const idx = messages.value.findIndex((m) => m.id === msg.id)
+  if (idx >= 0) messages.value = messages.value.slice(0, idx)
+  input.value = text
+  await handleSend()
 }
 
 /** 切换会话：拉取历史并回放（含工具步骤） */
@@ -280,6 +451,9 @@ async function handleSwitchSession(s: AgentSessionInfo) {
       id: genId(),
       role: t.role,
       content: t.content || '',
+      status: t.status,
+      turnNo: t.turn_no,
+      error: t.status === 'error',
       tools: (t.tools || []).map((step) => ({ name: step.name, state: step.state })),
     }))
   } catch {
@@ -317,14 +491,20 @@ function handleStop() {
   }
   loading.value = false
   const last = messages.value[messages.value.length - 1]
-  if (last && last.role === 'assistant') last.loading = false
+  if (last && last.role === 'assistant') {
+    last.loading = false
+    // 标记为已停止（与后端 doFinally 落盘的 stopped 状态一致）
+    last.status = 'stopped'
+    if (!last.content && last.tools.length === 0) last.content = '（已停止）'
+  }
 }
 
 async function handleSend() {
   const text = input.value.trim()
   if (!text || loading.value) return
 
-  messages.value.push({ id: genId(), role: 'user', content: text, tools: [] })
+  const userMsg: ChatMsg = { id: genId(), role: 'user', content: text, tools: [] }
+  messages.value.push(userMsg)
   const bot: ChatMsg = { id: genId(), role: 'assistant', content: '', tools: [], loading: true }
   messages.value.push(bot)
   input.value = ''
@@ -337,10 +517,11 @@ async function handleSend() {
     { message: text, session_id: sessionId.value || undefined },
     {
       signal: abortController.signal,
-      onEvent: (ev: AgentStreamEvent) => applyEvent(bot, ev),
+      onEvent: (ev: AgentStreamEvent) => applyEvent(bot, ev, userMsg),
       onError: (msg: string) => {
         bot.loading = false
         bot.error = true
+        bot.status = 'error'
         bot.content = bot.content || msg
         loading.value = false
       },
@@ -358,17 +539,56 @@ async function handleSend() {
   )
 }
 
-function applyEvent(bot: ChatMsg, ev: AgentStreamEvent) {
-  switch (ev.type) {
-    case 'session':
-      if (!sessionId.value) {
-        sessionId.value = ev.sessionId
-        // 新会话首包：立即刷新侧边栏列表
+/** 重新生成：复用会话最后一条用户消息重跑（后端删旧助手回复后重新流式作答） */
+async function handleRegenerate(bot: ChatMsg) {
+  if (loading.value || !sessionId.value) return
+  // 重置目标气泡为流式接收态
+  bot.content = ''
+  bot.tools = []
+  bot.error = false
+  bot.status = undefined
+  bot.loading = true
+  loading.value = true
+  scrollToBottom()
+
+  abortController = new AbortController()
+  await streamChat(
+    { message: '', session_id: sessionId.value, regenerate: true },
+    {
+      signal: abortController.signal,
+      onEvent: (ev: AgentStreamEvent) => applyEvent(bot, ev),
+      onError: (msg: string) => {
+        bot.loading = false
+        bot.error = true
+        bot.status = 'error'
+        bot.content = bot.content || msg
+        loading.value = false
+      },
+      onComplete: () => {
+        bot.loading = false
+        if (!bot.content && bot.tools.length === 0) {
+          bot.content = '（本轮无文本回复）'
+        }
+        loading.value = false
+        abortController = null
         loadSessions()
-      } else {
-        sessionId.value = ev.sessionId
-      }
+      },
+    }
+  )
+}
+
+function applyEvent(bot: ChatMsg, ev: AgentStreamEvent, userMsg?: ChatMsg) {
+  switch (ev.type) {
+    case 'session': {
+      const isNew = !sessionId.value
+      sessionId.value = ev.sessionId
+      // 记录轮次序号，供后续编辑该用户消息时截断重发定位
+      if (userMsg && ev.userTurnNo != null) userMsg.turnNo = ev.userTurnNo
+      if (ev.assistantTurnNo != null) bot.turnNo = ev.assistantTurnNo
+      // 新会话首包：立即刷新侧边栏列表
+      if (isNew) loadSessions()
       break
+    }
     case 'delta':
       bot.content += ev.content
       break
@@ -425,6 +645,10 @@ onBeforeUnmount(() => {
     .new-chat-btn {
       width: 100%;
     }
+
+    .search-input {
+      margin-top: 10px;
+    }
   }
 
   .session-list {
@@ -466,17 +690,26 @@ onBeforeUnmount(() => {
       white-space: nowrap;
     }
 
-    .session-delete {
+    .session-ops {
       display: none;
       flex-shrink: 0;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .session-op {
       color: #909399;
 
       &:hover {
-        color: #f56c6c;
+        color: #409eff;
       }
     }
 
-    &:hover .session-delete {
+    .session-delete:hover {
+      color: #f56c6c;
+    }
+
+    &:hover .session-ops {
       display: inline-flex;
     }
   }
@@ -623,6 +856,52 @@ onBeforeUnmount(() => {
   color: #fff;
   border-top-right-radius: 2px;
   max-width: 70%;
+}
+
+// 用户消息列：气泡 + 悬停操作（复制 / 编辑）
+.user-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  max-width: 70%;
+}
+
+.user-actions {
+  display: none;
+  align-items: center;
+  gap: 10px;
+
+  .user-op {
+    font-size: 14px;
+    color: #909399;
+    cursor: pointer;
+
+    &:hover {
+      color: #409eff;
+    }
+  }
+}
+
+.msg-row.user:hover .user-actions {
+  display: inline-flex;
+}
+
+// 用户消息编辑态容器
+.edit-box {
+  width: 70%;
+  background: #fff;
+  border: 1px solid #409eff;
+  border-radius: 10px;
+  padding: 8px 10px;
+  box-shadow: 0 0 0 2px rgba(64, 158, 255, 0.1);
+
+  .edit-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 8px;
+  }
 }
 
 .bot-bubble {
@@ -783,6 +1062,21 @@ onBeforeUnmount(() => {
   }
 }
 
+.bot-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+
+  .el-button {
+    color: #909399;
+
+    &:hover {
+      color: #409eff;
+    }
+  }
+}
+
 .typing {
   display: inline-flex;
   gap: 3px;
@@ -810,15 +1104,75 @@ onBeforeUnmount(() => {
   border-top: 1px solid #ebeef5;
   padding: 12px 20px 16px;
 
-  .footer-actions {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-top: 10px;
+  // DeepSeek 形态：圆角容器内嵌输入区，右下角圆形发送/停止按钮
+  .composer {
+    border: 1px solid #dcdfe6;
+    border-radius: 12px;
+    background: #fff;
+    padding: 10px 12px 8px;
+    transition: border-color 0.2s, box-shadow 0.2s;
 
-    .tip {
-      font-size: 12px;
-      color: #c0c4cc;
+    &.focused {
+      border-color: #409eff;
+      box-shadow: 0 0 0 2px rgba(64, 158, 255, 0.1);
+    }
+
+    // 去除内嵌 textarea 自带边框，由外层容器统一描边
+    .composer-input :deep(.el-textarea__inner) {
+      border: none;
+      box-shadow: none;
+      background: transparent;
+      padding: 0;
+      resize: none;
+    }
+
+    .composer-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 6px;
+
+      .tip {
+        font-size: 12px;
+        color: #c0c4cc;
+      }
+    }
+  }
+
+  // 圆形发送/停止按钮
+  .round-btn {
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+    border: none;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    background: #409eff;
+    color: #fff;
+    transition: transform 0.1s, background 0.2s;
+
+    &:active {
+      transform: scale(0.94);
+    }
+
+    .el-icon {
+      font-size: 16px;
+    }
+
+    // 停止态：蓝色圆内白色方块
+    .stop-square {
+      width: 12px;
+      height: 12px;
+      border-radius: 2px;
+      background: #fff;
+    }
+
+    &.send:disabled {
+      background: #c0c4cc;
+      cursor: not-allowed;
     }
   }
 }

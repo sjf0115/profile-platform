@@ -7,19 +7,20 @@
     <result column="role" jdbcType="VARCHAR" property="role" />
     <result column="content" jdbcType="LONGVARCHAR" property="content" />
     <result column="trace" jdbcType="LONGVARCHAR" property="trace" />
+    <result column="status" jdbcType="VARCHAR" property="status" />
     <result column="turn_no" jdbcType="INTEGER" property="turnNo" />
     <result column="gmt_create" jdbcType="TIMESTAMP" property="gmtCreate" />
   </resultMap>
   <sql id="Base_Column_List">
-    id, session_id, role, content, trace, turn_no, gmt_create
+    id, session_id, role, content, trace, status, turn_no, gmt_create
   </sql>
 
   <insert id="insert" parameterType="com.data.profile.web.model.AgentSessionMessage">
     insert into profile_agent_session_message (session_id, role, content,
-        trace, turn_no
+        trace, status, turn_no
     )
     values (#{sessionId,jdbcType=VARCHAR}, #{role,jdbcType=VARCHAR}, #{content,jdbcType=LONGVARCHAR},
-            #{trace,jdbcType=LONGVARCHAR}, #{turnNo,jdbcType=INTEGER}
+            #{trace,jdbcType=LONGVARCHAR}, #{status,jdbcType=VARCHAR}, #{turnNo,jdbcType=INTEGER}
            )
   </insert>
 
@@ -45,6 +46,32 @@
     from profile_agent_session_message
     where session_id = #{sessionId,jdbcType=VARCHAR}
   </select>
+
+  <select id="selectLastUserTurnNo" parameterType="java.lang.String" resultType="java.lang.Integer">
+    select ifnull(max(turn_no), 0)
+    from profile_agent_session_message
+    where session_id = #{sessionId,jdbcType=VARCHAR} and role = 'user'
+  </select>
+
+  <select id="selectFirstUserContent" parameterType="java.lang.String" resultType="java.lang.String">
+    select content
+    from profile_agent_session_message
+    where session_id = #{sessionId,jdbcType=VARCHAR} and role = 'user'
+    order by turn_no asc, id asc
+    limit 1
+  </select>
+
+  <delete id="deleteLastAssistant" parameterType="java.lang.String">
+    delete from profile_agent_session_message
+    where session_id = #{sessionId,jdbcType=VARCHAR} and role = 'assistant'
+    order by turn_no desc, id desc
+    limit 1
+  </delete>
+
+  <delete id="deleteFromTurn">
+    delete from profile_agent_session_message
+    where session_id = #{sessionId,jdbcType=VARCHAR} and turn_no &gt;= #{turnNo,jdbcType=INTEGER}
+  </delete>
 
   <delete id="deleteBySessionId" parameterType="java.lang.String">
     delete from profile_agent_session_message

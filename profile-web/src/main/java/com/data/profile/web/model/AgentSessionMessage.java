@@ -25,6 +25,8 @@ public class AgentSessionMessage {
     private String content;
     // 工具调用轨迹JSON
     private String trace;
+    // 助手消息状态: ok-正常, stopped-用户中断, error-失败
+    private String status;
     // 消息序号(会话内递增)
     private Integer turnNo;
     // 创建时间

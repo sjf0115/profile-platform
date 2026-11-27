@@ -11,7 +11,9 @@ import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import javax.annotation.Resource;
@@ -34,11 +36,23 @@ public class AgentSessionController {
     private AgentSessionService agentSessionService;
 
     /**
-     * 当前用户会话列表（按最后活跃时间倒序，前端按时间分组展示）。
+     * 当前用户会话列表（按最后活跃时间倒序，前端按时间分组展示；keyword 非空时按标题搜索）。
      */
     @GetMapping("/sessions")
-    public Response<List<SessionVO>> listSessions() {
-        return Response.success(agentSessionService.listSessions(UserContextHolder.currentUserId()));
+    public Response<List<SessionVO>> listSessions(@RequestParam(required = false) String keyword) {
+        return Response.success(agentSessionService.listSessions(UserContextHolder.currentUserId(), keyword));
+    }
+
+    /**
+     * 重命名会话标题。
+     */
+    @PutMapping("/sessions/{sessionId}/title")
+    public Response<Boolean> renameSession(@PathVariable String sessionId, @RequestParam String title) {
+        boolean renamed = agentSessionService.renameSession(sessionId, UserContextHolder.currentUserId(), title);
+        if (!renamed) {
+            return Response.error("会话不存在或标题无效", ResponseCode.ERROR);
+        }
+        return Response.success(true);
     }
 
     /**
@@ -61,6 +75,18 @@ public class AgentSessionController {
         boolean deleted = agentSessionService.deleteSession(sessionId, UserContextHolder.currentUserId());
         if (!deleted) {
             return Response.error("会话不存在", ResponseCode.ERROR);
+        }
+        return Response.success(true);
+    }
+
+    /**
+     * 截断会话：删除 turn_no >= fromTurn 的全部消息（编辑历史消息后重发前调用）。
+     */
+    @DeleteMapping("/sessions/{sessionId}/messages")
+    public Response<Boolean> truncateMessages(@PathVariable String sessionId, @RequestParam int fromTurn) {
+        boolean truncated = agentSessionService.truncateFromTurn(sessionId, UserContextHolder.currentUserId(), fromTurn);
+        if (!truncated) {
+            return Response.error("会话不存在或序号无效", ResponseCode.ERROR);
         }
         return Response.success(true);
     }

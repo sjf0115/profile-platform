@@ -20,12 +20,17 @@ public interface AgentSessionMapper {
      */
     int touch(@Param("sessionId") String sessionId, @Param("lastActiveAt") Date lastActiveAt);
 
+    /**
+     * 更新会话标题
+     */
+    int updateTitle(@Param("sessionId") String sessionId, @Param("title") String title);
+
     AgentSession selectBySessionId(@Param("sessionId") String sessionId);
 
     /**
-     * 某用户的会话列表（按最后活跃时间倒序）
+     * 某用户的会话列表（按最后活跃时间倒序；keyword 非空时按标题模糊过滤）
      */
-    List<AgentSession> selectByUserId(@Param("userId") String userId);
+    List<AgentSession> selectByUserId(@Param("userId") String userId, @Param("keyword") String keyword);
 
     int deleteBySessionId(@Param("sessionId") String sessionId);
 

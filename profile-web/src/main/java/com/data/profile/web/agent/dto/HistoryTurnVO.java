@@ -20,6 +20,10 @@ public class HistoryTurnVO {
     private String role;
     /** 消息正文 */
     private String content;
+    /** 助手消息状态：ok-正常, stopped-用户中断, error-失败 */
+    private String status;
+    /** 消息序号（编辑历史消息后截断重发用） */
+    private Integer turnNo;
     /** 工具调用步骤（assistant 轮次） */
     private List<ToolStep> tools;
 
@@ -34,5 +38,12 @@ public class HistoryTurnVO {
         private String name;
         /** 状态：running-调用中（仅流式期间），success-成功，error-失败 */
         private String state;
+        /** 入参摘要（审计用，截断；前端回放不展示） */
+        private String args;
+
+        public ToolStep(String name, String state) {
+            this.name = name;
+            this.state = state;
+        }
     }
 }
