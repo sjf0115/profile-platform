@@ -37,6 +37,22 @@ public class AgentProperties {
     /** 单会话保留的最大历史消息条数 */
     private int maxHistoryMessages = 40;
 
+    /** 是否开启意图路由 shadow 模式（Phase 0：异步分类仅写 trace/日志，不改变现有对话行为） */
+    private boolean routerShadowEnabled = true;
+
+    /** 意图路由置信度阈值：低于该值判定 lowConfidence，路由层据此走澄清/兜底 */
+    private double routerConfidenceThreshold = 0.6;
+
+    /** 是否开启意图路由正式分发（Phase 1：分类后按意图分发到专家 Agent）。
+     *  开启后 shadow 异步分类自动让位，避免同一轮重复调用分类模型。 */
+    private boolean routerLiveEnabled = true;
+
+    /** 写操作每日配额上限（每用户每意图 24h 内 executed 次数上限）；<=0 表示不限。Phase 3 守卫。 */
+    private int maxWriteExecutionsPerDay = 50;
+
+    /** 上下文 token 预算（近似）：超出后从最旧历史消息开始裁剪，始终保留最后一条用户消息。<=0 表示不裁剪。 */
+    private int maxContextTokens = 12000;
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -91,5 +107,45 @@ public class AgentProperties {
 
     public void setMaxHistoryMessages(int maxHistoryMessages) {
         this.maxHistoryMessages = maxHistoryMessages;
+    }
+
+    public boolean isRouterShadowEnabled() {
+        return routerShadowEnabled;
+    }
+
+    public void setRouterShadowEnabled(boolean routerShadowEnabled) {
+        this.routerShadowEnabled = routerShadowEnabled;
+    }
+
+    public double getRouterConfidenceThreshold() {
+        return routerConfidenceThreshold;
+    }
+
+    public void setRouterConfidenceThreshold(double routerConfidenceThreshold) {
+        this.routerConfidenceThreshold = routerConfidenceThreshold;
+    }
+
+    public boolean isRouterLiveEnabled() {
+        return routerLiveEnabled;
+    }
+
+    public void setRouterLiveEnabled(boolean routerLiveEnabled) {
+        this.routerLiveEnabled = routerLiveEnabled;
+    }
+
+    public int getMaxWriteExecutionsPerDay() {
+        return maxWriteExecutionsPerDay;
+    }
+
+    public void setMaxWriteExecutionsPerDay(int maxWriteExecutionsPerDay) {
+        this.maxWriteExecutionsPerDay = maxWriteExecutionsPerDay;
+    }
+
+    public int getMaxContextTokens() {
+        return maxContextTokens;
+    }
+
+    public void setMaxContextTokens(int maxContextTokens) {
+        this.maxContextTokens = maxContextTokens;
     }
 }

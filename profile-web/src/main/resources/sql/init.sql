@@ -750,6 +750,54 @@ CREATE TABLE IF NOT EXISTS `profile_agent_session_message`(
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='画像-AI助手会话消息';
 
 -- ==============================
+-- AI 助手结构化审计轨迹（意图/置信度/槽位/计划/审批/工具/成本/时延）
+-- ==============================
+CREATE TABLE IF NOT EXISTS `profile_agent_trace`(
+    `id` BIGINT UNSIGNED AUTO_INCREMENT COMMENT '自增ID',
+    `session_id` VARCHAR(64) NOT NULL COMMENT '会话ID',
+    `turn_no` INT DEFAULT NULL COMMENT '关联的用户消息序号',
+    `user_id` VARCHAR(40) DEFAULT NULL COMMENT '触发用户ID',
+    `phase` VARCHAR(16) NOT NULL DEFAULT 'shadow' COMMENT '阶段: shadow-影子分类(不改行为), live-正式路由',
+    `intent` VARCHAR(32) DEFAULT NULL COMMENT '识别意图(IntentType 名)',
+    `confidence` DOUBLE DEFAULT NULL COMMENT '置信度 0~1',
+    `raw_slots` LONGTEXT COMMENT 'LLM 抽取的原始槽位JSON',
+    `resolved_slots` LONGTEXT COMMENT '解析后槽位JSON(真实ID/归一值)',
+    `plan` LONGTEXT COMMENT '计划摘要JSON(Phase2)',
+    `approval` VARCHAR(16) DEFAULT NULL COMMENT '审批结果: approved/rejected/null(Phase2)',
+    `tools` LONGTEXT COMMENT '工具调用轨迹JSON',
+    `tokens` INT DEFAULT NULL COMMENT 'token 消耗',
+    `latency_ms` BIGINT DEFAULT NULL COMMENT '端到端时延(毫秒)',
+    `status` VARCHAR(16) NOT NULL DEFAULT 'ok' COMMENT '状态: ok/error',
+    `gmt_create` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    PRIMARY KEY (`id`),
+    KEY `idx_session` (`session_id`),
+    KEY `idx_phase_id` (`phase`, `id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='画像-AI助手结构化审计轨迹';
+
+-- ==============================
+-- AI 助手写操作任务状态（计划级审批 + 确定性执行 + 幂等）
+-- ==============================
+CREATE TABLE IF NOT EXISTS `profile_agent_task_state`(
+    `id` BIGINT UNSIGNED AUTO_INCREMENT COMMENT '自增ID',
+    `plan_id` VARCHAR(64) NOT NULL COMMENT '计划ID(审批往返定位)',
+    `session_id` VARCHAR(64) NOT NULL COMMENT '会话ID',
+    `turn_no` INT DEFAULT NULL COMMENT '关联的用户消息序号',
+    `user_id` VARCHAR(40) NOT NULL COMMENT '归属用户ID',
+    `intent` VARCHAR(32) NOT NULL COMMENT '意图(IntentType 名)',
+    `idempotency_key` VARCHAR(64) NOT NULL COMMENT '幂等键 sha256(intent+canonical(resolvedSlots)+userId)',
+    `resolved_slots` LONGTEXT COMMENT '解析后槽位JSON(确定性执行依据)',
+    `plan` LONGTEXT COMMENT '计划预览JSON(规则树/预估/目标)',
+    `status` VARCHAR(16) NOT NULL DEFAULT 'pending' COMMENT '状态: pending-待审批, approved-已审批, executed-已执行, rejected-已拒绝, failed-执行失败',
+    `result` LONGTEXT COMMENT '执行结果JSON',
+    `gmt_create` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `gmt_modified` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '修改时间',
+    PRIMARY KEY (`id`),
+    UNIQUE(`plan_id`),
+    KEY `idx_idem` (`idempotency_key`, `user_id`),
+    KEY `idx_session` (`session_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='画像-AI助手写操作任务状态(计划级审批+确定性执行)';
+
+-- ==============================
 -- 已部署库的增量升级（仅首次执行；若列已存在会报错，可忽略）
 -- ==============================
 ALTER TABLE `profile_agent_session_message`

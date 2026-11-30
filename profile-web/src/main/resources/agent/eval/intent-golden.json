@@ -1,0 +1,35 @@
+[
+  { "intent": "LABEL_CREATE", "utterance": "帮我创建一个高价值用户标签，规则是最近30天消费金额大于1000元" },
+  { "intent": "LABEL_CREATE", "utterance": "新建一个标签，标记最近7天登录次数超过3次的活跃用户" },
+  { "intent": "LABEL_CREATE", "utterance": "我想定义一个沉睡用户标签，条件是90天未登录" },
+
+  { "intent": "GROUP_CREATE", "utterance": "帮我圈选最近30天购买过的女性用户" },
+  { "intent": "GROUP_CREATE", "utterance": "圈一个北京地区、年龄在25到35岁之间的人群包" },
+  { "intent": "GROUP_CREATE", "utterance": "筛选出会员等级为黄金且消费次数大于5的用户群体" },
+
+  { "intent": "GROUP_EXECUTE", "utterance": "执行人群包 gp_20240101 的圈选任务" },
+  { "intent": "GROUP_EXECUTE", "utterance": "重跑一下昨天失败的那个人群圈选任务" },
+  { "intent": "GROUP_EXECUTE", "utterance": "查一下人群圈选任务现在跑到什么状态了" },
+
+  { "intent": "GROUP_ANALYZE", "utterance": "分析这个人群的性别和年龄分布" },
+  { "intent": "GROUP_ANALYZE", "utterance": "看看人群包 gp_123 的地域分布情况" },
+  { "intent": "GROUP_ANALYZE", "utterance": "对高价值用户人群做画像分析并保存结果" },
+
+  { "intent": "GROUP_EXPORT", "utterance": "把这个人群推送到营销平台" },
+  { "intent": "GROUP_EXPORT", "utterance": "导出人群包 gp_123 到 OSS" },
+  { "intent": "GROUP_EXPORT", "utterance": "将筛选出的用户投递到短信通道" },
+
+  { "intent": "META_QUERY", "utterance": "系统里有哪些可用的标签" },
+  { "intent": "META_QUERY", "utterance": "解释一下用户活跃度这个标签是怎么计算的" },
+  { "intent": "META_QUERY", "utterance": "性别标签都有哪些取值" },
+  { "intent": "META_QUERY", "utterance": "当前支持圈选哪些实体类型" },
+
+  { "intent": "COMPOSITE", "utterance": "先建一个高价值用户标签，再用它圈一个人群并投递到营销平台" },
+  { "intent": "COMPOSITE", "utterance": "创建沉睡用户标签，然后圈选这批人，最后分析他们的地域分布" },
+  { "intent": "COMPOSITE", "utterance": "帮我新建标签、圈人群、再导出，一条龙搞定" },
+
+  { "intent": "FALLBACK", "utterance": "你好" },
+  { "intent": "FALLBACK", "utterance": "今天天气怎么样" },
+  { "intent": "FALLBACK", "utterance": "给我讲个笑话吧" },
+  { "intent": "FALLBACK", "utterance": "你是由谁开发的" }
+]

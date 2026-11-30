@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.data.profile.web.dao.AgentTaskStateMapper">
+  <resultMap id="BaseResultMap" type="com.data.profile.web.model.AgentTaskState">
+    <id column="id" jdbcType="BIGINT" property="id" />
+    <result column="plan_id" jdbcType="VARCHAR" property="planId" />
+    <result column="session_id" jdbcType="VARCHAR" property="sessionId" />
+    <result column="turn_no" jdbcType="INTEGER" property="turnNo" />
+    <result column="user_id" jdbcType="VARCHAR" property="userId" />
+    <result column="intent" jdbcType="VARCHAR" property="intent" />
+    <result column="idempotency_key" jdbcType="VARCHAR" property="idempotencyKey" />
+    <result column="resolved_slots" jdbcType="LONGVARCHAR" property="resolvedSlots" />
+    <result column="plan" jdbcType="LONGVARCHAR" property="plan" />
+    <result column="status" jdbcType="VARCHAR" property="status" />
+    <result column="result" jdbcType="LONGVARCHAR" property="result" />
+    <result column="gmt_create" jdbcType="TIMESTAMP" property="gmtCreate" />
+    <result column="gmt_modified" jdbcType="TIMESTAMP" property="gmtModified" />
+  </resultMap>
+  <sql id="Base_Column_List">
+    id, plan_id, session_id, turn_no, user_id, intent, idempotency_key, resolved_slots,
+    plan, status, result, gmt_create, gmt_modified
+  </sql>
+
+  <insert id="insert" parameterType="com.data.profile.web.model.AgentTaskState">
+    insert into profile_agent_task_state (plan_id, session_id, turn_no,
+        user_id, intent, idempotency_key,
+        resolved_slots, plan, status
+    )
+    values (#{planId,jdbcType=VARCHAR}, #{sessionId,jdbcType=VARCHAR}, #{turnNo,jdbcType=INTEGER},
+            #{userId,jdbcType=VARCHAR}, #{intent,jdbcType=VARCHAR}, #{idempotencyKey,jdbcType=VARCHAR},
+            #{resolvedSlots,jdbcType=LONGVARCHAR}, #{plan,jdbcType=LONGVARCHAR}, #{status,jdbcType=VARCHAR}
+           )
+  </insert>
+
+  <select id="selectByPlanId" parameterType="java.lang.String" resultMap="BaseResultMap">
+    select
+      <include refid="Base_Column_List" />
+    from profile_agent_task_state
+    where plan_id = #{planId,jdbcType=VARCHAR}
+    limit 1
+  </select>
+
+  <select id="selectExecutedByIdempotencyKey" resultMap="BaseResultMap">
+    select
+      <include refid="Base_Column_List" />
+    from profile_agent_task_state
+    where idempotency_key = #{idempotencyKey,jdbcType=VARCHAR}
+      and user_id = #{userId,jdbcType=VARCHAR}
+      and status = 'executed'
+    order by id desc
+  </select>
+
+  <update id="compareAndSetStatus">
+    update profile_agent_task_state
+    set status = #{to,jdbcType=VARCHAR}
+    where plan_id = #{planId,jdbcType=VARCHAR}
+      and status = #{from,jdbcType=VARCHAR}
+  </update>
+
+  <update id="updateResult">
+    update profile_agent_task_state
+    set status = #{status,jdbcType=VARCHAR},
+        result = #{result,jdbcType=LONGVARCHAR}
+    where plan_id = #{planId,jdbcType=VARCHAR}
+  </update>
+
+  <select id="statByStatus" resultType="java.util.LinkedHashMap">
+    select status as status, count(*) as cnt
+    from profile_agent_task_state
+    <where>
+      <if test="since != null">
+        and gmt_create &gt;= #{since,jdbcType=TIMESTAMP}
+      </if>
+    </where>
+    group by status
+    order by cnt desc
+  </select>
+
+  <!-- 配额窗口按 executed 落定时间(gmt_modified, ON UPDATE CURRENT_TIMESTAMP)统计，而非计划创建时间
+       (gmt_create)，与「最近24h内已执行次数」语义对齐，防止「分散创建 pending + 集中审批」绕过配额。 -->
+  <select id="countExecuted" resultType="java.lang.Integer">
+    select count(*)
+    from profile_agent_task_state
+    where user_id = #{userId,jdbcType=VARCHAR}
+      and intent = #{intent,jdbcType=VARCHAR}
+      and status = 'executed'
+      and gmt_modified &gt;= #{since,jdbcType=TIMESTAMP}
+  </select>
+
+</mapper>

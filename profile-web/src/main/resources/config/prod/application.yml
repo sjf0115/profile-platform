@@ -71,3 +71,9 @@ agent:
   stream: true
   max-iters: 10
   max-history-messages: 40
+  # Phase 0：意图路由 shadow 模式（异步分类仅写 profile_agent_trace + 日志，不改变现有对话行为）
+  router-shadow-enabled: true
+  # 意图置信度阈值：低于该值判定 lowConfidence（Phase 1 起据此走澄清/兜底）
+  router-confidence-threshold: 0.6
+  # Phase 1：意图路由正式分发（分类后按意图分发到专家 Agent）；开启后 shadow 自动让位避免重复分类
+  router-live-enabled: true

@@ -2,6 +2,7 @@ package com.data.profile.web.agent.tool;
 
 import com.data.profile.common.enums.GroupType;
 import com.data.profile.common.enums.TriggerMode;
+import com.data.profile.web.agent.rule.ConditionNode;
 import com.data.profile.web.agent.support.AgentUserContextSupport;
 import com.data.profile.web.converter.GroupConverter;
 import com.data.profile.web.dto.GroupRequest;
@@ -215,5 +216,106 @@ public class GroupTools {
             }
         }
         return result.isEmpty() ? Collections.emptyList() : result;
+    }
+
+    /**
+     * 确定性组装「递归条件树」为规则型 GroupRule（结构与 {@link #buildRule} 完全一致，兼容前端 group/create）。
+     *
+     * <p>映射关系（对齐计划 3.4「AST → GroupRule」）：
+     * <ul>
+     *   <li>顶层数组（隐式 AND）→ {@code RuleExpression(logic=AND)}，每个顶层节点 → 一个 {@code RuleGroup}；</li>
+     *   <li>{@code condition_leaf} → {@code RuleGroup(AND)} 内单个 {@code Rule → RuleFilterExpression(AND)
+     *       → RuleFilterGroup(AND) → RuleFilter}；</li>
+     *   <li>{@code condition_group(and/or)} → {@code RuleGroup(logic=AND/OR)}，其每个叶子子节点 → 一个 {@code Rule}。</li>
+     * </ul>
+     * 平台规则模型为<b>固定 5 层</b>（非无限递归），故仅支持「顶层 AND + 单层分组」两层无损映射；
+     * 分组内再嵌分组（第 3 层）抛 {@link IllegalArgumentException}（roadmap：扩展模型/执行器后放开）。</p>
+     *
+     * @param conditions 已解析的条件树顶层节点列表（{@link SlotResolver} 产出，隐式 AND）
+     * @return 规则型 GroupRule
+     */
+    public GroupRule buildNestedRule(List<ConditionNode> conditions) {
+        if (conditions == null || conditions.isEmpty()) {
+            throw new IllegalArgumentException("至少需要一个圈选条件");
+        }
+        List<RuleGroup> ruleGroups = new ArrayList<>();
+        for (ConditionNode node : conditions) {
+            ruleGroups.add(toRuleGroup(node));
+        }
+        RuleExpression expression = RuleExpression.builder()
+                .logic("AND")
+                .ruleGroups(ruleGroups)
+                .build();
+        return GroupRule.builder()
+                .type("rule")
+                .expression(expression)
+                .build();
+    }
+
+    /**
+     * 单个顶层条件节点 → RuleGroup。叶子 → AND 单规则组；分组 → 按 logic 组合其叶子子规则。
+     */
+    private RuleGroup toRuleGroup(ConditionNode node) {
+        if (node == null) {
+            throw new IllegalArgumentException("圈选条件节点不能为空");
+        }
+        if (node.isLeaf()) {
+            return RuleGroup.builder()
+                    .logic("AND")
+                    .rules(Collections.singletonList(toRule(node)))
+                    .build();
+        }
+        if (node.isGroup()) {
+            List<ConditionNode> children = node.getChildren();
+            if (children == null || children.isEmpty()) {
+                throw new IllegalArgumentException("分组条件不能为空");
+            }
+            List<Rule> rules = new ArrayList<>();
+            for (ConditionNode child : children) {
+                if (child == null || !child.isLeaf()) {
+                    throw new IllegalArgumentException("暂不支持超过两层的嵌套条件（分组内不能再嵌套分组）");
+                }
+                rules.add(toRule(child));
+            }
+            return RuleGroup.builder()
+                    .logic(normalizeLogic(node.getLogic()))
+                    .rules(rules)
+                    .build();
+        }
+        throw new IllegalArgumentException("未知的条件节点类型: " + node.getNodeType());
+    }
+
+    /**
+     * 叶子条件 → Rule（type=1 标签）→ RuleFilterExpression(AND) → RuleFilterGroup(AND) → RuleFilter。
+     */
+    private Rule toRule(ConditionNode leaf) {
+        List<String> values = leaf.getValues() == null ? Collections.emptyList() : leaf.getValues();
+        RuleFilter filter = RuleFilter.builder()
+                .type(1)
+                .id(leaf.getLabelId())
+                .name(StringUtils.defaultString(leaf.getLabelName()))
+                .op(leaf.getOp())
+                .supportOps(Collections.singletonList(leaf.getOp()))
+                .values(values)
+                .build();
+        RuleFilterGroup filterGroup = RuleFilterGroup.builder()
+                .logic("AND")
+                .filters(Collections.singletonList(filter))
+                .build();
+        RuleFilterExpression filterExpression = RuleFilterExpression.builder()
+                .logic("AND")
+                .filterGroups(Collections.singletonList(filterGroup))
+                .build();
+        return Rule.builder()
+                .type("1")
+                .filterExpression(filterExpression)
+                .build();
+    }
+
+    private String normalizeLogic(String logic) {
+        if (StringUtils.isBlank(logic)) {
+            return "AND";
+        }
+        return "OR".equals(logic.trim().toUpperCase()) ? "OR" : "AND";
     }
 }

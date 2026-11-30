@@ -8,6 +8,7 @@ import com.data.profile.web.security.UserContext;
 import com.data.profile.web.security.UserContextHolder;
 import io.agentscope.core.event.AgentEndEvent;
 import io.agentscope.core.event.AgentEvent;
+import io.agentscope.core.event.CustomEvent;
 import io.agentscope.core.event.RequireUserConfirmEvent;
 import io.agentscope.core.event.TextBlockDeltaEvent;
 import io.agentscope.core.event.ToolCallStartEvent;
@@ -53,6 +54,8 @@ import java.util.stream.Collectors;
  * {@code {"type":"tool","name":...}} /
  * {@code {"type":"tool_result","name":...,"state":...}} /
  * {@code {"type":"confirm","tools":[...]}} /
+ * {@code {"type":"clarify","text":...,"clarifications":[...]}} /
+ * {@code {"type":"plan_preview","text":...,"plan":{...}}} /
  * {@code {"type":"done"}} /
  * {@code {"type":"error","message":...}}。</p>
  *
@@ -265,6 +268,22 @@ public class AgentChatController {
                         : ((RequireUserConfirmEvent) ev).getToolCalls().stream()
                         .map(ToolUseBlock::getName).collect(Collectors.toList());
                 send(emitter, event("confirm").put("tools", names).build());
+            } else if (ev instanceof CustomEvent) {
+                // 澄清短路 / 计划预览：下发结构化事件，前端渲染为澄清卡片或 Plan 审批卡片
+                CustomEvent ce = (CustomEvent) ev;
+                String name = ce.getName();
+                Map<String, Object> v = ce.getValue() == null ? new LinkedHashMap<>() : ce.getValue();
+                if (ProfileAgentService.CLARIFY_EVENT.equals(name)) {
+                    send(emitter, event("clarify")
+                            .put("text", v.get("text"))
+                            .put("clarifications", v.get("clarifications"))
+                            .build());
+                } else if (ProfileAgentService.PLAN_PREVIEW_EVENT.equals(name)) {
+                    send(emitter, event("plan_preview")
+                            .put("text", v.get("text"))
+                            .put("plan", v.get("plan"))
+                            .build());
+                }
             } else if (ev instanceof AgentEndEvent) {
                 // 结束以 Flux onComplete 为准，这里不重复下发 done
                 log.debug("收到 AgentEndEvent: replyId={}", ((AgentEndEvent) ev).getReplyId());

@@ -1,0 +1,105 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "GROUP_CREATE 槽位 Schema",
+  "description": "人群圈选意图（GROUP_CREATE）的结构化输出约束，同时作为 LLM structured-output 约束与服务端入参校验的单一事实源。核心认知：准确率是输出空间设计问题——圈选规则本质是一棵 WHERE 式过滤 AST（condition_filter 递归树）。enum 为运行时占位（形如 <...> 的字符串），由 SlotResolver 按 entity + 权限 + 相关性召回 Top-N 候选后注入，模型直接选合法值；enum 外口语名回退 fuzzy resolve。核心槽绝不放顶层 required，以保住 clarification_needed 逃逸口。",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "entity": {
+      "description": "圈选主体实体（如 user/device/member）。取值由运行时按用户权限注入 enum，模型只能选合法实体名。",
+      "enum": ["<可圈选实体，按权限注入>"]
+    },
+    "group_name": {
+      "description": "人群包名称。可选；缺省时由系统按圈选条件自动生成。",
+      "type": ["string", "null"]
+    },
+    "group_desc": {
+      "description": "人群包描述/圈选原因。可选；用于 PlanPreview 展示圈选意图。",
+      "type": ["string", "null"]
+    },
+    "segments": {
+      "description": "受治理的快捷过滤：已有人群包 / 预定义组合作为 segment，与 condition_filter 按 AND 合并（对齐二次圈选）。取值由运行时注入 enum。",
+      "type": "array",
+      "items": {
+        "enum": ["<已有人群/预定义过滤，按权限注入>"]
+      }
+    },
+    "condition_filter": {
+      "description": "圈选条件过滤树。顶层数组元素之间为 AND 关系；每个元素是 condition_node（叶子或 and/or 分组）。嵌套是结构级开关：初期 condition_group 的 items 若仅指向 condition_leaf 即关闭深层嵌套，以无损映射现有固定 5 层规则模型。",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/condition_node"
+      }
+    },
+    "clarification_needed": {
+      "description": "澄清逃逸字段：当核心槽缺失/歧义、无法确定合法圈选条件时，用一句自然语言说明还需要用户补充什么（如缺少实体、条件不明确）。一旦填写本字段，翻译为规则前必须剥离，且不得同时给出臆测的 condition_filter。",
+      "type": "string"
+    }
+  },
+  "definitions": {
+    "condition_leaf": {
+      "description": "过滤叶子：单标签条件。label + operator 必填；除判空类算子（set/notSet）外必须给 values。",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "operator"],
+      "properties": {
+        "label": {
+          "description": "标签名。取值由运行时按「该 entity 下可用标签 + 权限 + 相关性」召回注入 enum，模型只能选合法标签名。",
+          "enum": ["<该实体下可用标签，按权限+相关性注入>"]
+        },
+        "operator": {
+          "description": "算子。取值由运行时按「该 label 的数据类型（数值/字符串/日期/枚举/布尔）」注入合法算子子集，结构层拦截非法组合（如字符串标签不给 gt/lt）。对齐 get_label_operators。",
+          "enum": ["<按该标签数据类型注入的合法算子>"]
+        },
+        "values": {
+          "description": "算子取值数组，统一为字符串。数值须规范十进制（用 \"1000\"，禁止 \"1千\"、\"+42\"）；日期用 ISO 格式；判空类算子（set/notSet）不带 values。",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "condition_group": {
+      "description": "过滤分组：and / or 逻辑组合，至少含一个键。子节点仍为 condition_node，支持任意深度嵌套（初期建议受结构开关限制为扁平/两层）。",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "and": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/condition_node"
+          }
+        },
+        "or": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/condition_node"
+          }
+        }
+      }
+    },
+    "condition_node": {
+      "description": "条件节点：叶子(condition_leaf) 或 分组(condition_group) 二选一。",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/condition_leaf"
+        },
+        {
+          "$ref": "#/definitions/condition_group"
+        }
+      ]
+    }
+  },
+  "anyOf": [
+    {
+      "description": "正常路径：给出实体与圈选条件。",
+      "required": ["entity", "condition_filter"]
+    },
+    {
+      "description": "澄清路径：信息不足时仅给出 clarification_needed。",
+      "required": ["clarification_needed"]
+    }
+  ]
+}

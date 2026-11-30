@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.data.profile.web.dao.AgentTraceMapper">
+  <resultMap id="BaseResultMap" type="com.data.profile.web.model.AgentTrace">
+    <id column="id" jdbcType="BIGINT" property="id" />
+    <result column="session_id" jdbcType="VARCHAR" property="sessionId" />
+    <result column="turn_no" jdbcType="INTEGER" property="turnNo" />
+    <result column="user_id" jdbcType="VARCHAR" property="userId" />
+    <result column="phase" jdbcType="VARCHAR" property="phase" />
+    <result column="intent" jdbcType="VARCHAR" property="intent" />
+    <result column="confidence" jdbcType="DOUBLE" property="confidence" />
+    <result column="raw_slots" jdbcType="LONGVARCHAR" property="rawSlots" />
+    <result column="resolved_slots" jdbcType="LONGVARCHAR" property="resolvedSlots" />
+    <result column="plan" jdbcType="LONGVARCHAR" property="plan" />
+    <result column="approval" jdbcType="VARCHAR" property="approval" />
+    <result column="tools" jdbcType="LONGVARCHAR" property="tools" />
+    <result column="tokens" jdbcType="INTEGER" property="tokens" />
+    <result column="latency_ms" jdbcType="BIGINT" property="latencyMs" />
+    <result column="status" jdbcType="VARCHAR" property="status" />
+    <result column="gmt_create" jdbcType="TIMESTAMP" property="gmtCreate" />
+  </resultMap>
+  <sql id="Base_Column_List">
+    id, session_id, turn_no, user_id, phase, intent, confidence, raw_slots, resolved_slots,
+    plan, approval, tools, tokens, latency_ms, status, gmt_create
+  </sql>
+
+  <insert id="insert" parameterType="com.data.profile.web.model.AgentTrace">
+    insert into profile_agent_trace (session_id, turn_no, user_id,
+        phase, intent, confidence,
+        raw_slots, resolved_slots, plan,
+        approval, tools, tokens,
+        latency_ms, status
+    )
+    values (#{sessionId,jdbcType=VARCHAR}, #{turnNo,jdbcType=INTEGER}, #{userId,jdbcType=VARCHAR},
+            #{phase,jdbcType=VARCHAR}, #{intent,jdbcType=VARCHAR}, #{confidence,jdbcType=DOUBLE},
+            #{rawSlots,jdbcType=LONGVARCHAR}, #{resolvedSlots,jdbcType=LONGVARCHAR}, #{plan,jdbcType=LONGVARCHAR},
+            #{approval,jdbcType=VARCHAR}, #{tools,jdbcType=LONGVARCHAR}, #{tokens,jdbcType=INTEGER},
+            #{latencyMs,jdbcType=BIGINT}, #{status,jdbcType=VARCHAR}
+           )
+  </insert>
+
+  <select id="selectBySessionId" parameterType="java.lang.String" resultMap="BaseResultMap">
+    select
+      <include refid="Base_Column_List" />
+    from profile_agent_trace
+    where session_id = #{sessionId,jdbcType=VARCHAR}
+    order by id asc
+  </select>
+
+  <select id="selectRecentByPhase" resultMap="BaseResultMap">
+    select
+      <include refid="Base_Column_List" />
+    from profile_agent_trace
+    where phase = #{phase,jdbcType=VARCHAR}
+    order by id desc
+    limit #{limit,jdbcType=INTEGER}
+  </select>
+
+  <select id="statIntentByPhase" resultType="java.util.LinkedHashMap">
+    select intent as intent, count(*) as cnt
+    from profile_agent_trace
+    <where>
+      <if test="phase != null and phase != ''">
+        and phase = #{phase,jdbcType=VARCHAR}
+      </if>
+      <if test="since != null">
+        and gmt_create &gt;= #{since,jdbcType=TIMESTAMP}
+      </if>
+    </where>
+    group by intent
+    order by cnt desc
+  </select>
+
+  <select id="statStatusByPhase" resultType="java.util.LinkedHashMap">
+    select status as status, count(*) as cnt
+    from profile_agent_trace
+    <where>
+      <if test="phase != null and phase != ''">
+        and phase = #{phase,jdbcType=VARCHAR}
+      </if>
+      <if test="since != null">
+        and gmt_create &gt;= #{since,jdbcType=TIMESTAMP}
+      </if>
+    </where>
+    group by status
+    order by cnt desc
+  </select>
+
+</mapper>

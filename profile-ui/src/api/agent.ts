@@ -9,9 +9,66 @@ import type { ApiResponse } from '@/types'
  * - tool：开始调用某个工具
  * - tool_result：工具调用结束（state: SUCCESS/ERROR/...）
  * - confirm：需要用户确认的敏感操作
+ * - clarify：槽位缺失/歧义时的结构化澄清问句（带可点候选）
+ * - plan_preview：写操作执行计划预览（规则树/预估人数/风险提示 + 审批入口）
  * - done：本轮对话结束
  * - error：出错
  */
+
+/** 澄清候选项（id 用于回填，name 用于展示） */
+export interface ClarifyCandidate {
+  id?: string
+  name?: string
+}
+
+/** 单条结构化澄清问句（对应后端 IntentResult.Clarification） */
+export interface Clarification {
+  /** 槽位路径，如 condition_filter[0].label */
+  slotPath?: string
+  /** 澄清问句 */
+  question?: string
+  /** 候选项（单选/多选） */
+  candidates?: ClarifyCandidate[]
+}
+
+/**
+ * 计划展示行（对应后端 ExecutionPlan.PlanField）。
+ * 随 SSE plan_preview 事件下发，采用 camelCase（后端 SSE 走 JSONUtils，非 Spring 的 SNAKE_CASE）。
+ */
+export interface PlanField {
+  /** 字段名，如「圈选实体」 */
+  label?: string
+  /** 字段值，如「用户(user_id)」 */
+  value?: string
+  /** 语义类型：text-普通文本 / condition-圈选条件树 / estimate-预估人数 / target-投递目标 */
+  kind?: 'text' | 'condition' | 'estimate' | 'target' | string
+}
+
+/**
+ * 写操作执行计划预览（对应后端 ExecutionPlan，随 SSE plan_preview 下发，camelCase）。
+ * LLM 只生成计划、绝不落库；用户一次审批后经后端确定性执行器落库。
+ */
+export interface PlanPreview {
+  /** 计划ID（审批往返定位） */
+  planId?: string
+  /** 意图，如 GROUP_CREATE */
+  intent?: string
+  /** 人类可读动作，如「创建人群」 */
+  action?: string
+  /** 计划标题 */
+  title?: string
+  /** 一句话摘要（同时作为助手回复文本） */
+  summary?: string
+  /** dry-run 预估人数（null 表示不适用或预估失败） */
+  estimatedCount?: number | null
+  /** 规则树/参数的可读展示行 */
+  fields?: PlanField[]
+  /** 风险提示（如预估为 0、名称自动命名、segments 暂不合并等） */
+  warnings?: string[]
+  /** 圈选原因/补充说明（可选） */
+  reason?: string
+}
+
 export type AgentStreamEvent =
   | {
       type: 'session'
@@ -25,6 +82,8 @@ export type AgentStreamEvent =
   | { type: 'tool'; name: string }
   | { type: 'tool_result'; name: string; state: string }
   | { type: 'confirm'; tools: string[] }
+  | { type: 'clarify'; text?: string; clarifications?: Clarification[] }
+  | { type: 'plan_preview'; text?: string; plan?: PlanPreview }
   | { type: 'done' }
   | { type: 'error'; message: string }
 
@@ -182,4 +241,42 @@ export const agentSessionApi = {
 
   /** 清空当前用户全部会话 */
   clearSessions: () => request.delete<ApiResponse<boolean>>('/agent/sessions'),
+}
+
+/**
+ * 计划审批结果（对应后端 PlanResultVO，REST 返回，采用 snake_case）。
+ * 注意：REST 走 Spring 的 SNAKE_CASE 序列化，与 SSE（camelCase）命名不同。
+ */
+export interface PlanResult {
+  /** 计划ID（前端据此定位对应卡片） */
+  plan_id?: string
+  /** 意图，如 GROUP_CREATE */
+  intent?: string
+  /** 终态：executed-已执行 / rejected-已拒绝 / failed-执行失败 */
+  status?: 'executed' | 'rejected' | 'failed' | string
+  /** 是否执行成功（仅 executed 为 true） */
+  success?: boolean
+  /** 人类可读结果摘要 */
+  message?: string
+  /** 幂等命中：本次未重复执行，复用了同幂等键的历史成功结果 */
+  deduped?: boolean
+  /** 新建人群ID（GROUP_CREATE 成功时回填） */
+  group_id?: string
+  /** 新建人群名称（GROUP_CREATE 回填） */
+  group_name?: string
+  /** 预估/实际人数（GROUP_CREATE 回填，可为 null） */
+  estimated_count?: number | null
+}
+
+/**
+ * 计划级审批：批准执行 / 拒绝一个待执行计划（独立 REST 往返，不占用 SSE 对话流）。
+ *
+ * 请求体经 Spring SNAKE_CASE 反序列化为后端 PlanApproveRequest，故字段用 snake_case。
+ */
+export function approvePlan(planId: string, approved: boolean, sessionId?: string) {
+  return request.post<ApiResponse<PlanResult>>('/agent/plan/approve', {
+    plan_id: planId,
+    approved,
+    session_id: sessionId,
+  })
 }

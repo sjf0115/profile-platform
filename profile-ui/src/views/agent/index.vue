@@ -121,7 +121,93 @@
             </div>
 
             <div class="bubble bot-bubble" :class="{ error: msg.error }">
-              <div v-if="msg.content" class="bot-text" v-html="renderMarkdown(msg.content)"></div>
+              <div
+                v-if="msg.content && !(msg.clarify && msg.clarify.length) && !msg.plan"
+                class="bot-text"
+                v-html="renderMarkdown(msg.content)"
+              ></div>
+
+              <!-- 澄清问句卡片：缺槽/歧义时展示问句 + 可点候选 -->
+              <div v-if="msg.clarify && msg.clarify.length" class="clarify-card">
+                <div class="clarify-head">
+                  <el-icon><ChatDotRound /></el-icon>
+                  <span>请补充以下信息，我会据此继续：</span>
+                </div>
+                <div v-for="(c, ci) in msg.clarify" :key="ci" class="clarify-item">
+                  <div class="clarify-q">{{ ci + 1 }}. {{ c.question }}</div>
+                  <div v-if="c.candidates && c.candidates.length" class="clarify-cands">
+                    <button
+                      v-for="(cand, cj) in c.candidates"
+                      :key="cj"
+                      type="button"
+                      class="clarify-cand"
+                      :disabled="loading"
+                      @click="pickClarifyCandidate(cand)"
+                    >{{ cand.name || cand.id }}</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 计划预览卡片：写操作审批（规则树/预估/风险提示 + 批准/取消），审批走独立 REST 往返 -->
+              <div v-if="msg.plan" class="plan-card">
+                <div class="plan-head">
+                  <el-icon><Tickets /></el-icon>
+                  <span class="plan-action">{{ msg.plan.action || '执行计划' }}</span>
+                  <span class="plan-title">{{ msg.plan.title }}</span>
+                </div>
+
+                <div v-if="msg.plan.fields && msg.plan.fields.length" class="plan-fields">
+                  <div
+                    v-for="(f, fi) in msg.plan.fields"
+                    :key="fi"
+                    class="plan-field"
+                    :class="`kind-${f.kind || 'text'}`"
+                  >
+                    <span class="pf-label">{{ f.label }}</span>
+                    <span class="pf-value">{{ f.value }}</span>
+                  </div>
+                </div>
+
+                <div v-if="msg.plan.warnings && msg.plan.warnings.length" class="plan-warnings">
+                  <div v-for="(w, wi) in msg.plan.warnings" :key="wi" class="plan-warn">
+                    <el-icon><WarningFilled /></el-icon>
+                    <span>{{ w }}</span>
+                  </div>
+                </div>
+
+                <!-- 审批终态（已执行/已取消/失败） -->
+                <div
+                  v-if="msg.planStatus && msg.planStatus !== 'pending' && msg.planStatus !== 'approving'"
+                  class="plan-result"
+                  :class="`rs-${msg.planStatus}`"
+                >
+                  <el-icon>
+                    <CircleCheckFilled v-if="msg.planStatus === 'executed'" />
+                    <CircleCloseFilled v-else-if="msg.planStatus === 'failed'" />
+                    <RemoveFilled v-else />
+                  </el-icon>
+                  <span>{{ msg.planResult?.message || planStatusText(msg.planStatus) }}</span>
+                  <el-tag v-if="msg.planResult?.deduped" size="small" type="info" effect="plain">幂等命中</el-tag>
+                </div>
+
+                <!-- 审批操作（待审批/审批中） -->
+                <div v-if="msg.planStatus === 'pending' || msg.planStatus === 'approving'" class="plan-actions">
+                  <el-button
+                    type="primary"
+                    size="small"
+                    :loading="msg.planStatus === 'approving'"
+                    :disabled="msg.planStatus === 'approving'"
+                    @click="handleApprovePlan(msg, true)"
+                  >批准执行</el-button>
+                  <el-button
+                    size="small"
+                    :disabled="msg.planStatus === 'approving'"
+                    @click="handleApprovePlan(msg, false)"
+                  >取消</el-button>
+                  <span class="plan-tip">执行将真实变更平台数据，请核对无误后批准。</span>
+                </div>
+              </div>
+
               <span v-if="msg.loading" class="typing">
                 <i></i><i></i><i></i>
               </span>
@@ -198,13 +284,15 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ChatDotRound, MagicStick, Plus, Promotion, Loading,
   CircleCheckFilled, CircleCloseFilled, Delete, Search, EditPen,
-  CopyDocument, RefreshRight,
+  CopyDocument, RefreshRight, Tickets, WarningFilled, RemoveFilled,
 } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getLoginUser } from '@/utils/auth'
 import {
-  streamChat, agentSessionApi,
+  streamChat, agentSessionApi, approvePlan,
   type AgentStreamEvent, type AgentSessionInfo,
+  type Clarification, type ClarifyCandidate,
+  type PlanPreview, type PlanResult,
 } from '@/api/agent'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
@@ -231,6 +319,14 @@ interface ChatMsg {
   status?: 'ok' | 'stopped' | 'error'
   /** 消息序号（编辑历史消息后截断重发用） */
   turnNo?: number
+  /** 结构化澄清问句（槽位缺失/歧义时展示可点候选卡片） */
+  clarify?: Clarification[]
+  /** 写操作执行计划预览（plan_preview 事件下发，渲染为审批卡片） */
+  plan?: PlanPreview
+  /** 计划审批状态：pending-待审批 / approving-审批中 / executed-已执行 / rejected-已取消 / failed-失败 */
+  planStatus?: 'pending' | 'approving' | 'executed' | 'rejected' | 'failed'
+  /** 计划审批结果（REST approvePlan 返回） */
+  planResult?: PlanResult
 }
 
 const TOOL_LABELS: Record<string, string> = {
@@ -605,6 +701,17 @@ function applyEvent(bot: ChatMsg, ev: AgentStreamEvent, userMsg?: ChatMsg) {
     case 'confirm':
       bot.tools.push(...(ev.tools || []).map((name) => ({ name, state: 'running' as const })))
       break
+    case 'clarify':
+      if (ev.text) bot.content = ev.text
+      if (ev.clarifications && ev.clarifications.length) bot.clarify = ev.clarifications
+      break
+    case 'plan_preview':
+      if (ev.text) bot.content = ev.text
+      if (ev.plan) {
+        bot.plan = ev.plan
+        bot.planStatus = 'pending'
+      }
+      break
     case 'error':
       bot.error = true
       bot.content = bot.content ? `${bot.content}\n${ev.message}` : ev.message
@@ -613,6 +720,41 @@ function applyEvent(bot: ChatMsg, ev: AgentStreamEvent, userMsg?: ChatMsg) {
       break
   }
   scrollToBottom()
+}
+
+/** 点击澄清候选：回填到输入框（已有内容则追加），用户可继续补充或直接发送 */
+function pickClarifyCandidate(cand: ClarifyCandidate) {
+  const val = (cand.name || cand.id || '').trim()
+  if (!val) return
+  input.value = input.value.trim() ? `${input.value.trim()} ${val}` : val
+}
+
+/** 计划审批状态 → 中文文案 */
+const planStatusText = (s?: string) =>
+  s === 'executed' ? '已执行' : s === 'rejected' ? '已取消' : s === 'failed' ? '执行失败' : ''
+
+/**
+ * 计划审批：批准执行 / 拒绝。走独立 REST 往返（approvePlan），后端完成状态机 CAS +
+ * 幂等去重 + 确定性执行；据返回结果切换卡片终态。异常回退待审批态允许重试。
+ */
+async function handleApprovePlan(msg: ChatMsg, approved: boolean) {
+  const planId = msg.plan?.planId
+  if (!planId || msg.planStatus === 'approving') return
+  msg.planStatus = 'approving'
+  try {
+    const res = await approvePlan(planId, approved, sessionId.value || undefined)
+    const result = res.data.data
+    msg.planResult = result
+    const status = result?.status
+    msg.planStatus = status === 'executed' ? 'executed' : status === 'rejected' ? 'rejected' : 'failed'
+    const text = result?.message || planStatusText(msg.planStatus)
+    if (result?.success) ElMessage.success(text)
+    else if (msg.planStatus === 'rejected') ElMessage.info(text)
+    else ElMessage.error(text)
+  } catch {
+    // 网络/业务异常：回退待审批态允许重试（请求拦截器已统一提示）
+    msg.planStatus = 'pending'
+  }
 }
 
 onBeforeUnmount(() => {
@@ -1031,6 +1173,202 @@ onBeforeUnmount(() => {
 
     :deep(> *:last-child) {
       margin-bottom: 0;
+    }
+  }
+
+  // ===== 澄清问句卡片 =====
+  .clarify-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+
+    .clarify-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #409eff;
+    }
+
+    .clarify-item {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+
+      .clarify-q {
+        font-size: 13px;
+        color: #303133;
+        line-height: 1.5;
+      }
+
+      .clarify-cands {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+
+      .clarify-cand {
+        padding: 4px 12px;
+        font-size: 12px;
+        color: #409eff;
+        background: #ecf5ff;
+        border: 1px solid #d9ecff;
+        border-radius: 14px;
+        cursor: pointer;
+        transition: all 0.2s;
+
+        &:hover:not(:disabled) {
+          background: #409eff;
+          border-color: #409eff;
+          color: #fff;
+        }
+
+        &:disabled {
+          cursor: not-allowed;
+          opacity: 0.6;
+        }
+      }
+    }
+  }
+
+  // ===== 计划预览 + 审批卡片 =====
+  .plan-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+
+    .plan-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+
+      > .el-icon {
+        color: #409eff;
+      }
+
+      .plan-action {
+        flex-shrink: 0;
+        padding: 1px 8px;
+        font-size: 12px;
+        font-weight: 600;
+        color: #409eff;
+        background: #ecf5ff;
+        border: 1px solid #d9ecff;
+        border-radius: 10px;
+      }
+
+      .plan-title {
+        font-weight: 600;
+        color: #303133;
+        word-break: break-word;
+      }
+    }
+
+    .plan-fields {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 10px 12px;
+      background: #f7f8fa;
+      border: 1px solid #ebeef5;
+      border-radius: 8px;
+    }
+
+    .plan-field {
+      display: flex;
+      gap: 8px;
+      font-size: 13px;
+      line-height: 1.6;
+
+      .pf-label {
+        flex-shrink: 0;
+        min-width: 76px;
+        color: #909399;
+      }
+
+      .pf-value {
+        color: #303133;
+        word-break: break-word;
+      }
+
+      &.kind-condition .pf-value {
+        font-family: 'SFMono-Regular', Consolas, Menlo, monospace;
+        color: #606266;
+      }
+
+      &.kind-estimate .pf-value {
+        font-weight: 700;
+        color: #409eff;
+      }
+
+      &.kind-target .pf-value {
+        color: #e6a23c;
+      }
+    }
+
+    .plan-warnings {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .plan-warn {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+      font-size: 12px;
+      color: #e6a23c;
+      line-height: 1.5;
+
+      .el-icon {
+        flex-shrink: 0;
+        margin-top: 2px;
+      }
+    }
+
+    .plan-result {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 12px;
+      font-size: 13px;
+      line-height: 1.5;
+      border-radius: 8px;
+
+      .el-icon {
+        flex-shrink: 0;
+      }
+
+      &.rs-executed {
+        color: #67c23a;
+        background: #f0f9eb;
+        border: 1px solid #e1f3d8;
+      }
+
+      &.rs-rejected {
+        color: #909399;
+        background: #f4f4f5;
+        border: 1px solid #e9e9eb;
+      }
+
+      &.rs-failed {
+        color: #f56c6c;
+        background: #fef0f0;
+        border: 1px solid #fde2e2;
+      }
+    }
+
+    .plan-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+
+      .plan-tip {
+        font-size: 12px;
+        color: #c0c4cc;
+      }
     }
   }
 }
