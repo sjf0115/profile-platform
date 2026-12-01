@@ -1,13 +1,19 @@
 package com.data.profile.web.agent.router;
 
 import com.data.profile.web.agent.support.AgentUserContextSupport;
+import com.data.profile.web.dto.AnalysisLabelDTO;
+import com.data.profile.web.dto.DataSourceDTO;
+import com.data.profile.web.dto.DatasetDTO;
 import com.data.profile.web.dto.EntityIdentifierDTO;
 import com.data.profile.web.dto.GroupDTO;
+import com.data.profile.web.model.DataSource;
 import com.data.profile.web.model.EntityIdentifier;
 import com.data.profile.web.model.Group;
 import com.data.profile.web.model.Label;
 import com.data.profile.web.security.UserContext;
+import com.data.profile.web.service.DataSourceService;
 import com.data.profile.web.service.EntityIdentifierService;
+import com.data.profile.web.service.GroupAnalysisService;
 import com.data.profile.web.service.GroupService;
 import com.data.profile.web.service.LabelService;
 import lombok.extern.slf4j.Slf4j;
@@ -74,6 +80,10 @@ public class SemanticCatalog {
     private LabelService labelService;
     @Resource
     private GroupService groupService;
+    @Resource
+    private DataSourceService dataSourceService;
+    @Resource
+    private GroupAnalysisService groupAnalysisService;
 
     // ==================== 候选召回（enum 注入） ====================
 
@@ -153,6 +163,96 @@ public class SemanticCatalog {
             List<GroupDTO> list = groupService.getList(query);
             return list == null ? new ArrayList<>() : list;
         });
+    }
+
+    /**
+     * 可用数据源候选（GROUP_EXPORT 投递目标）。
+     */
+    public List<DataSourceDTO> listDatasources(UserContext ctx) {
+        return AgentUserContextSupport.runAs(ctx, () -> {
+            List<DataSourceDTO> list = dataSourceService.getList(new DataSource());
+            return list == null ? new ArrayList<>() : list;
+        });
+    }
+
+    /**
+     * 某实体标识下可用于标签绑定/人群规则的数据集候选（含字段清单）。
+     */
+    public List<DatasetDTO> listDatasets(String entityIdentifierId, UserContext ctx) {
+        if (StringUtils.isBlank(entityIdentifierId)) {
+            return new ArrayList<>();
+        }
+        return AgentUserContextSupport.runAs(ctx, () -> {
+            List<DatasetDTO> list = groupService.getAvailableTables(entityIdentifierId);
+            return list == null ? new ArrayList<>() : list;
+        });
+    }
+
+    /**
+     * 跨实体数据集召回（LABEL_CREATE 抽取期 entity 未知时的 enum 注入源），带资源安全阀。
+     */
+    public List<DatasetDTO> recallDatasets(int limit, UserContext ctx) {
+        int max = limit > 0 ? limit : 20;
+        List<DatasetDTO> all = new ArrayList<>();
+        for (EntityIdentifierDTO e : listEntityIdentifiers(ctx)) {
+            all.addAll(listDatasets(e.getEntityIdentifierId(), ctx));
+            if (all.size() >= 200) {
+                break; // 资源安全阀：避免超大目录全量加载
+            }
+        }
+        return all.size() > max ? new ArrayList<>(all.subList(0, max)) : all;
+    }
+
+    /**
+     * 某实体标识下可分析标签候选（GROUP_ANALYZE 的 labels enum 注入源）。
+     */
+    public List<AnalysisLabelDTO> listAnalyzableLabels(String entityIdentifierId, UserContext ctx) {
+        if (StringUtils.isBlank(entityIdentifierId)) {
+            return new ArrayList<>();
+        }
+        return AgentUserContextSupport.runAs(ctx, () -> {
+            List<AnalysisLabelDTO> list = groupAnalysisService.getAvailableLabels(entityIdentifierId);
+            return list == null ? new ArrayList<>() : list;
+        });
+    }
+
+    /**
+     * 跨实体可分析标签召回：按关键词相关性取 Top-N（对齐 {@link #recallLabels} 的排序策略）。
+     */
+    public List<AnalysisLabelDTO> recallAnalyzableLabels(String keyword, int limit, UserContext ctx) {
+        int max = limit > 0 ? limit : 20;
+        List<AnalysisLabelDTO> all = new ArrayList<>();
+        for (EntityIdentifierDTO e : listEntityIdentifiers(ctx)) {
+            all.addAll(listAnalyzableLabels(e.getEntityIdentifierId(), ctx));
+            if (all.size() >= 500) {
+                break; // 资源安全阀
+            }
+        }
+        if (StringUtils.isBlank(keyword)) {
+            return all.size() > max ? new ArrayList<>(all.subList(0, max)) : all;
+        }
+        String kw = keyword.trim().toLowerCase(Locale.ROOT);
+        List<AnalysisLabelDTO> exact = new ArrayList<>();
+        List<AnalysisLabelDTO> prefix = new ArrayList<>();
+        List<AnalysisLabelDTO> contains = new ArrayList<>();
+        for (AnalysisLabelDTO l : all) {
+            String name = StringUtils.defaultString(l.getLabelName()).toLowerCase(Locale.ROOT);
+            if (name.isEmpty()) {
+                continue;
+            }
+            if (name.equals(kw)) {
+                exact.add(l);
+            } else if (name.startsWith(kw) || kw.contains(name)) {
+                prefix.add(l);
+            } else if (name.contains(kw)) {
+                contains.add(l);
+            }
+        }
+        List<AnalysisLabelDTO> ranked = new ArrayList<>();
+        ranked.addAll(exact);
+        ranked.addAll(prefix);
+        ranked.addAll(contains);
+        return ranked.size() > max ? new ArrayList<>(ranked.subList(0, max)) : ranked;
     }
 
     /**
@@ -266,6 +366,96 @@ public class SemanticCatalog {
             }
         }
         return hits;
+    }
+
+    /**
+     * 数据源解析：按 datasource_id 精确或 datasource_name 匹配（GROUP_EXPORT 的 datasource 槽）。
+     */
+    public List<DataSourceDTO> matchDatasource(String nameOrId, UserContext ctx) {
+        if (StringUtils.isBlank(nameOrId)) {
+            return new ArrayList<>();
+        }
+        String key = nameOrId.trim();
+        List<DataSourceDTO> all = listDatasources(ctx);
+        for (DataSourceDTO d : all) {
+            if (key.equalsIgnoreCase(d.getDatasourceId())) {
+                return Collections.singletonList(d); // ID 精确命中，唯一
+            }
+        }
+        String lower = key.toLowerCase(Locale.ROOT);
+        List<DataSourceDTO> hits = new ArrayList<>();
+        for (DataSourceDTO d : all) {
+            String name = StringUtils.defaultString(d.getDatasourceName()).toLowerCase(Locale.ROOT);
+            if (!name.isEmpty() && (name.equals(lower) || name.contains(lower) || lower.contains(name))) {
+                hits.add(d);
+            }
+        }
+        return hits;
+    }
+
+    /**
+     * 数据集解析：按 dataset_id 精确或 dataset_name 匹配（LABEL_CREATE 的 dataset 槽）。
+     * entityIdentifierId 为空则跨实体召回；命中结果携带 fields 字段清单，供 dataset_field_name 校验。
+     */
+    public List<DatasetDTO> matchDataset(String nameOrId, String entityIdentifierId, UserContext ctx) {
+        if (StringUtils.isBlank(nameOrId)) {
+            return new ArrayList<>();
+        }
+        String key = nameOrId.trim();
+        List<DatasetDTO> pool = StringUtils.isNotBlank(entityIdentifierId)
+                ? listDatasets(entityIdentifierId, ctx)
+                : recallDatasets(200, ctx);
+        for (DatasetDTO d : pool) {
+            if (key.equalsIgnoreCase(d.getDatasetId())) {
+                return Collections.singletonList(d); // ID 精确命中，唯一
+            }
+        }
+        String lower = key.toLowerCase(Locale.ROOT);
+        List<DatasetDTO> hits = new ArrayList<>();
+        for (DatasetDTO d : pool) {
+            String name = StringUtils.defaultString(d.getDatasetName()).toLowerCase(Locale.ROOT);
+            if (!name.isEmpty() && (name.equals(lower) || name.contains(lower) || lower.contains(name))) {
+                hits.add(d);
+            }
+        }
+        return hits;
+    }
+
+    /**
+     * 可分析标签解析：按 label_id 精确或 label_name 匹配（GROUP_ANALYZE 的 labels 槽）。
+     * entityIdentifierId 为空则跨实体召回。
+     */
+    public List<AnalysisLabelDTO> matchAnalyzableLabel(String nameOrId, String entityIdentifierId, UserContext ctx) {
+        if (StringUtils.isBlank(nameOrId)) {
+            return new ArrayList<>();
+        }
+        String key = nameOrId.trim();
+        List<AnalysisLabelDTO> pool = StringUtils.isNotBlank(entityIdentifierId)
+                ? listAnalyzableLabels(entityIdentifierId, ctx)
+                : recallAnalyzableLabels(null, 500, ctx);
+        for (AnalysisLabelDTO l : pool) {
+            if (key.equalsIgnoreCase(l.getLabelId())) {
+                return Collections.singletonList(l); // ID 精确命中，唯一
+            }
+        }
+        String lower = key.toLowerCase(Locale.ROOT);
+        List<AnalysisLabelDTO> exact = new ArrayList<>();
+        List<AnalysisLabelDTO> fuzzy = new ArrayList<>();
+        for (AnalysisLabelDTO l : pool) {
+            String name = StringUtils.defaultString(l.getLabelName()).toLowerCase(Locale.ROOT);
+            if (name.isEmpty()) {
+                continue;
+            }
+            if (name.equals(lower)) {
+                exact.add(l);
+            } else if (name.contains(lower) || lower.contains(name)) {
+                fuzzy.add(l);
+            }
+        }
+        if (!exact.isEmpty()) {
+            return exact;
+        }
+        return fuzzy;
     }
 
     /**

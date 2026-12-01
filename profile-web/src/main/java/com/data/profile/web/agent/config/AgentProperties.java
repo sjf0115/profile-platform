@@ -53,6 +53,11 @@ public class AgentProperties {
     /** 上下文 token 预算（近似）：超出后从最旧历史消息开始裁剪，始终保留最后一条用户消息。<=0 表示不裁剪。 */
     private int maxContextTokens = 12000;
 
+    /** 是否开启对话 Agent 的思考模式（DashScope enable_thinking）：开启后 SSE 下发 thinking 事件、
+     *  前端展示 DeepSeek 式可折叠思考块。仅作用于对话 Agent 专用模型 Bean，
+     *  意图路由/槽位抽取等结构化输出调用不受影响。 */
+    private boolean enableThinking = true;
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -147,5 +152,13 @@ public class AgentProperties {
 
     public void setMaxContextTokens(int maxContextTokens) {
         this.maxContextTokens = maxContextTokens;
+    }
+
+    public boolean isEnableThinking() {
+        return enableThinking;
+    }
+
+    public void setEnableThinking(boolean enableThinking) {
+        this.enableThinking = enableThinking;
     }
 }

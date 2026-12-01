@@ -1,0 +1,27 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "GROUP_EXECUTE 槽位 Schema",
+  "description": "执行/重跑人群圈选任务意图（GROUP_EXECUTE）的结构化输出约束，同时作为 LLM structured-output 约束与服务端入参校验的单一事实源。本意图槽位极简：核心是解析出唯一目标人群。enum 为运行时占位（形如 <...> 的字符串），由 SlotExtractor 按用户权限召回人群候选后注入，模型直接选合法值；enum 外口语名回退 fuzzy resolve。核心槽绝不放顶层 required，以保住 clarification_needed 逃逸口。",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "group": {
+      "description": "要执行圈选任务的目标人群（名称或ID）。取值由运行时按用户权限注入 enum，模型只能选合法人群名；无法确定唯一人群时不要臆造，改用 clarification_needed。",
+      "enum": ["<已有人群，按权限注入>"]
+    },
+    "clarification_needed": {
+      "description": "澄清逃逸字段：当目标人群缺失/歧义、无法确定唯一执行对象时，用一句自然语言说明还需要用户补充什么。一旦填写本字段，不得同时给出臆测的 group。",
+      "type": "string"
+    }
+  },
+  "anyOf": [
+    {
+      "description": "正常路径：给出唯一目标人群。",
+      "required": ["group"]
+    },
+    {
+      "description": "澄清路径：信息不足时仅给出 clarification_needed。",
+      "required": ["clarification_needed"]
+    }
+  ]
+}

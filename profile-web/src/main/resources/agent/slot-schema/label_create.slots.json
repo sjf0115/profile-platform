@@ -1,0 +1,47 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "LABEL_CREATE 槽位 Schema",
+  "description": "创建标签意图（LABEL_CREATE）的结构化输出约束。采用「数据集导入」方式：绑定一个已存在数据集的字段作为标签取值来源，需完整确定「标签名 + 实体 + 数据集 + 绑定字段」四要素。enum 为运行时占位（形如 <...> 的字符串），由 SlotExtractor 按用户权限召回实体/数据集候选后注入；字段名依赖所选数据集、抽取期无法静态枚举，为自由文本，由服务端按数据集字段清单确定性校验（不匹配则澄清并附字段候选）。核心槽绝不放顶层 required，以保住 clarification_needed 逃逸口。",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "label_name": {
+      "description": "新标签名称，需唯一。自由文本；直接取用户表述，不要臆造。",
+      "type": "string"
+    },
+    "entity": {
+      "description": "标签挂载的实体（如 user/device/member）。取值由运行时按用户权限注入 enum，模型只能选合法实体名。",
+      "enum": ["<可挂标签实体，按权限注入>"]
+    },
+    "dataset": {
+      "description": "绑定的数据集（名称或ID），须属于所选实体。取值由运行时按用户权限注入 enum，模型只能选合法数据集名。",
+      "enum": ["<该实体下可用数据集，按权限注入>"]
+    },
+    "dataset_field_name": {
+      "description": "绑定的数据集字段名（作为标签取值来源）。自由文本；须是所选数据集中真实存在的字段，用户未明确给出时用 clarification_needed 询问，不要猜测。",
+      "type": "string"
+    },
+    "label_data_type": {
+      "description": "标签数据类型：1-文本型，2-数值型，3-时间型。可选；服务端会按绑定字段的真实类型自动校正，模型按字段名语义尽力给出即可。",
+      "enum": [1, 2, 3]
+    },
+    "label_desc": {
+      "description": "标签描述。可选。",
+      "type": ["string", "null"]
+    },
+    "clarification_needed": {
+      "description": "澄清逃逸字段：当标签名/实体/数据集/绑定字段任一缺失或歧义时，用一句自然语言说明还需要用户补充什么。一旦填写本字段，不得同时给出臆测的其他槽位。",
+      "type": "string"
+    }
+  },
+  "anyOf": [
+    {
+      "description": "正常路径：给出标签名、实体、数据集与绑定字段。",
+      "required": ["label_name", "entity", "dataset", "dataset_field_name"]
+    },
+    {
+      "description": "澄清路径：信息不足时仅给出 clarification_needed。",
+      "required": ["clarification_needed"]
+    }
+  ]
+}

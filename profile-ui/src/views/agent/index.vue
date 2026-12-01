@@ -109,6 +109,19 @@
         <template v-else>
           <el-avatar :size="34" :icon="MagicStick" class="avatar bot-avatar" />
           <div class="bot-col">
+            <!-- 思考过程：DeepSeek 式可折叠思考块（流式展开显示「思考中…」，完成折叠并显示用时） -->
+            <div v-if="msg.thinking" class="think-block">
+              <div class="think-head" @click="msg.thinkExpanded = !msg.thinkExpanded">
+                <el-icon><MagicStick /></el-icon>
+                <span class="think-title">{{ msg.loading ? '思考中…' : thinkHeadText(msg) }}</span>
+                <el-icon class="think-chevron">
+                  <ArrowDown v-if="msg.thinkExpanded" />
+                  <ArrowRight v-else />
+                </el-icon>
+              </div>
+              <div v-show="msg.thinkExpanded" class="think-body">{{ msg.thinking }}</div>
+            </div>
+
             <!-- 工具调用步骤 -->
             <div v-if="msg.tools.length" class="tool-steps">
               <div v-for="(t, i) in msg.tools" :key="i" class="tool-step">
@@ -285,6 +298,7 @@ import {
   ChatDotRound, MagicStick, Plus, Promotion, Loading,
   CircleCheckFilled, CircleCloseFilled, Delete, Search, EditPen,
   CopyDocument, RefreshRight, Tickets, WarningFilled, RemoveFilled,
+  ArrowDown, ArrowRight,
 } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getLoginUser } from '@/utils/auth'
@@ -327,6 +341,16 @@ interface ChatMsg {
   planStatus?: 'pending' | 'approving' | 'executed' | 'rejected' | 'failed'
   /** 计划审批结果（REST approvePlan 返回） */
   planResult?: PlanResult
+  /** 模型思考过程全文（思考模式开启时渲染为 DeepSeek 式可折叠思考块） */
+  thinking?: string
+  /** 思考累计耗时（毫秒）：各思考相位累加，非思考事件与流结束时定稿 */
+  thinkMs?: number
+  /** 思考块是否展开（流式默认展开，完成折叠） */
+  thinkExpanded?: boolean
+  /** 内部计时：当前思考相位开始时间戳（null 表示无未闭合相位） */
+  thinkPhaseStart?: number | null
+  /** 内部计时：已闭合思考相位累计毫秒 */
+  thinkAcc?: number
 }
 
 const TOOL_LABELS: Record<string, string> = {
@@ -387,7 +411,10 @@ function scrollToBottom() {
   })
 }
 
-watch(() => messages.value.map((m) => m.content.length + m.tools.length), scrollToBottom)
+watch(
+  () => messages.value.map((m) => m.content.length + m.tools.length + (m.thinking?.length || 0)),
+  scrollToBottom
+)
 
 function handleKeydown(e: KeyboardEvent) {
   if (e.key === 'Enter' && !e.shiftKey) {
@@ -551,6 +578,9 @@ async function handleSwitchSession(s: AgentSessionInfo) {
       turnNo: t.turn_no,
       error: t.status === 'error',
       tools: (t.tools || []).map((step) => ({ name: step.name, state: step.state })),
+      thinking: t.thinking || undefined,
+      thinkMs: t.think_ms ?? undefined,
+      thinkExpanded: false,
     }))
   } catch {
     messages.value = []
@@ -618,7 +648,7 @@ async function handleSend() {
         bot.loading = false
         bot.error = true
         bot.status = 'error'
-        bot.content = bot.content || msg
+        bot.content = bot.content || sanitizeError(msg)
         loading.value = false
       },
       onComplete: () => {
@@ -626,6 +656,9 @@ async function handleSend() {
         if (!bot.content && bot.tools.length === 0) {
           bot.content = '（本轮无文本回复）'
         }
+        // 思考结束：累加用时并折叠思考块（DeepSeek 行为）
+        closeThinkPhase(bot)
+        bot.thinkExpanded = false
         loading.value = false
         abortController = null
         // 刷新侧边栏（标题/最后活跃时间变化，新会话首次出现）
@@ -643,6 +676,11 @@ async function handleRegenerate(bot: ChatMsg) {
   bot.tools = []
   bot.error = false
   bot.status = undefined
+  bot.thinking = undefined
+  bot.thinkMs = undefined
+  bot.thinkExpanded = false
+  bot.thinkPhaseStart = null
+  bot.thinkAcc = 0
   bot.loading = true
   loading.value = true
   scrollToBottom()
@@ -657,7 +695,7 @@ async function handleRegenerate(bot: ChatMsg) {
         bot.loading = false
         bot.error = true
         bot.status = 'error'
-        bot.content = bot.content || msg
+        bot.content = bot.content || sanitizeError(msg)
         loading.value = false
       },
       onComplete: () => {
@@ -665,6 +703,9 @@ async function handleRegenerate(bot: ChatMsg) {
         if (!bot.content && bot.tools.length === 0) {
           bot.content = '（本轮无文本回复）'
         }
+        // 思考结束：累加用时并折叠思考块（DeepSeek 行为）
+        closeThinkPhase(bot)
+        bot.thinkExpanded = false
         loading.value = false
         abortController = null
         loadSessions()
@@ -673,7 +714,36 @@ async function handleRegenerate(bot: ChatMsg) {
   )
 }
 
+/** 关闭当前思考相位：把历时累加进 thinkMs（非思考事件与流结束时调用） */
+function closeThinkPhase(bot: ChatMsg) {
+  if (bot.thinkPhaseStart != null) {
+    bot.thinkAcc = (bot.thinkAcc || 0) + (Date.now() - bot.thinkPhaseStart)
+    bot.thinkPhaseStart = null
+  }
+  if (bot.thinking != null) bot.thinkMs = bot.thinkAcc || 0
+}
+
+/** 思考块头部文案：完成态显示「已思考（用时 X 秒）」（DeepSeek 式） */
+const thinkHeadText = (msg: ChatMsg) =>
+  msg.thinkMs && msg.thinkMs > 0 ? `已思考（用时 ${(msg.thinkMs / 1000).toFixed(1)} 秒）` : '已思考'
+
+/**
+ * 错误文案 sanitization（前端兜底防线）：后端 AgentErrorMapper 已在信任边界把原始错误
+ * （HTTP dump / SSE event 流 / request_id）映射为友好文案；此处再检测技术特征，
+ * 命中则替换为通用文案——原始报错只存在于服务端日志（含反馈码可检索）。
+ */
+function sanitizeError(msg?: string): string {
+  const m = (msg || '').trim()
+  if (!m) return '对话处理失败，请稍后重试'
+  if (/event:|data:|HTTP_STATUS|request_id|\{"code"|stack|Exception|\bat\s+[\w.$]+\(/i.test(m)) {
+    return '对话处理失败，请稍后重试；如持续出现请联系管理员'
+  }
+  return m
+}
+
 function applyEvent(bot: ChatMsg, ev: AgentStreamEvent, userMsg?: ChatMsg) {
+  // 任何非思考事件都标志当前思考相位结束（累加用时；后续可能再启新相位）
+  if (ev.type !== 'thinking') closeThinkPhase(bot)
   switch (ev.type) {
     case 'session': {
       const isNew = !sessionId.value
@@ -687,6 +757,15 @@ function applyEvent(bot: ChatMsg, ev: AgentStreamEvent, userMsg?: ChatMsg) {
     }
     case 'delta':
       bot.content += ev.content
+      break
+    case 'thinking':
+      // 首帧初始化思考块（默认展开、流式展示）
+      if (bot.thinking == null) {
+        bot.thinking = ''
+        bot.thinkExpanded = true
+      }
+      if (bot.thinkPhaseStart == null) bot.thinkPhaseStart = Date.now()
+      bot.thinking += ev.content
       break
     case 'tool':
       bot.tools.push({ name: ev.name, state: 'running' })
@@ -712,10 +791,13 @@ function applyEvent(bot: ChatMsg, ev: AgentStreamEvent, userMsg?: ChatMsg) {
         bot.planStatus = 'pending'
       }
       break
-    case 'error':
+    case 'error': {
+      // 后端已 sanitization 为友好文案（附反馈码）；前端再兜底过滤技术 dump
+      const errText = sanitizeError(ev.message)
       bot.error = true
-      bot.content = bot.content ? `${bot.content}\n${ev.message}` : ev.message
+      bot.content = bot.content ? `${bot.content}\n${errText}` : errText
       break
+    }
     case 'done':
       break
   }
@@ -1397,6 +1479,44 @@ onBeforeUnmount(() => {
     .tool-state {
       color: #c0c4cc;
     }
+  }
+}
+
+// ===== 思考过程可折叠块（DeepSeek 式） =====
+.think-block {
+  margin-bottom: 6px;
+  padding: 6px 10px;
+  background: #f7f8fa;
+  border-left: 3px solid #dcdfe6;
+  border-radius: 6px;
+  font-size: 12px;
+  color: #909399;
+
+  .think-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    user-select: none;
+
+    .think-title {
+      font-weight: 500;
+      color: #606266;
+    }
+
+    .think-chevron {
+      margin-left: auto;
+      color: #c0c4cc;
+    }
+  }
+
+  .think-body {
+    margin-top: 6px;
+    max-height: 220px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    line-height: 1.7;
   }
 }
 

@@ -1,0 +1,51 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "GROUP_EXPORT 槽位 Schema",
+  "description": "人群投递意图（GROUP_EXPORT）的结构化输出约束。投递是敏感写操作：把人群数据写入目标数据源的表，需完整确定「人群 + 数据源 + 表 + 目标列」四要素，任一缺失/歧义必须走 clarification_needed，绝不臆测。enum 为运行时占位（形如 <...> 的字符串），由 SlotExtractor 按用户权限召回人群/数据源候选后注入；表名与列名无候选源，为自由文本，由服务端执行时校验。核心槽绝不放顶层 required，以保住 clarification_needed 逃逸口。",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "group": {
+      "description": "要投递的目标人群（名称或ID）。取值由运行时按用户权限注入 enum，模型只能选合法人群名。",
+      "enum": ["<已有人群，按权限注入>"]
+    },
+    "datasource": {
+      "description": "目标数据源（名称或ID）。取值由运行时按权限注入 enum，模型只能选合法数据源名。",
+      "enum": ["<可用数据源，按权限注入>"]
+    },
+    "table_name": {
+      "description": "目标数据源中的表名。自由文本；用户未明确给出时用 clarification_needed 询问，不要猜测。",
+      "type": "string"
+    },
+    "target_column": {
+      "description": "写入实体ID的目标列名。自由文本；用户未明确给出时用 clarification_needed 询问，不要猜测。",
+      "type": "string"
+    },
+    "export_name": {
+      "description": "投递任务名称。可选；缺省时由系统按「人群名+时间戳」自动生成。",
+      "type": ["string", "null"]
+    },
+    "export_desc": {
+      "description": "投递描述。可选。",
+      "type": ["string", "null"]
+    },
+    "execute_now": {
+      "description": "创建后是否立即触发执行投递。可选，默认 false（仅创建任务）；仅当用户明确表达「立即投递/马上执行」时为 true。",
+      "type": "boolean"
+    },
+    "clarification_needed": {
+      "description": "澄清逃逸字段：当人群/数据源/表名/列名任一缺失或歧义时，用一句自然语言说明还需要用户补充什么。一旦填写本字段，不得同时给出臆测的其他槽位。",
+      "type": "string"
+    }
+  },
+  "anyOf": [
+    {
+      "description": "正常路径：给出人群、数据源、表名与目标列。",
+      "required": ["group", "datasource", "table_name", "target_column"]
+    },
+    {
+      "description": "澄清路径：信息不足时仅给出 clarification_needed。",
+      "required": ["clarification_needed"]
+    }
+  ]
+}

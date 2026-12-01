@@ -1,6 +1,7 @@
 package com.data.profile.web.agent.workflow;
 
 import com.data.profile.common.utils.JSONUtils;
+import com.data.profile.web.agent.intent.IntentType;
 import com.data.profile.web.agent.rule.ConditionNode;
 import com.data.profile.web.agent.support.AgentUserContextSupport;
 import com.data.profile.web.agent.tool.GroupTools;
@@ -19,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -26,11 +28,12 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * 功能：GROUP_CREATE 写域「工作流 Agent」——只负责理解结果 → 生成结构化 {@link ExecutionPlan}，绝不落库。
+ * 功能：写域「工作流 Agent」——只负责理解结果 → 生成结构化 {@link ExecutionPlan}，绝不落库。
  *
  * <p>对齐计划 3.3「写域 = 代码状态机/图 orchestrator」：LLM 仅在 SlotExtract 节点抽槽，本类在其后把
- * {@code SlotResolver} 产出的确定性解析槽位（真实 ID/归一算子/校验后取值）组装为人类可读的执行计划，
- * 并在 {@link AgentUserContextSupport#runAs} 内做 dry-run 预估（{@code estimateGroupCount}，只读不落库）。
+ * {@code SlotResolver} 产出的确定性解析槽位（真实 ID/归一算子/校验后取值）组装为人类可读的执行计划。
+ * GROUP_CREATE 在 {@link AgentUserContextSupport#runAs} 内做 dry-run 预估（{@code estimateGroupCount}，
+ * 只读不落库）；其余写意图无预估（estimatedCount=null）。
  * 计划落 {@code profile_agent_task_state}(status=pending)，用户一次审批后交 {@code DeterministicExecutor}
  * 确定性执行——LLM 全程退出写关键路径。</p>
  *
@@ -51,16 +54,32 @@ public class GroupWorkflowAgent {
     private SemanticCatalog semanticCatalog;
 
     /**
-     * 由确定性解析槽位生成 GROUP_CREATE 执行计划（含 dry-run 预估）。
+     * 由确定性解析槽位生成指定写意图的执行计划。
      *
      * @param planId        计划ID（审批往返定位）
+     * @param intent        写意图（决定计划分支）
      * @param resolvedSlots {@code SlotResolver} 产出的解析后槽位（含类型化 condition_filter）
-     * @param ctx           用户上下文（预估在 runAs 内执行，复用权限与归属语义）
+     * @param ctx           用户上下文（预估/名称解析在 runAs 内执行，复用权限与归属语义）
      * @return 执行计划（供 SSE plan_preview 下发 + task_state 落库）
      */
-    @SuppressWarnings("unchecked")
-    public ExecutionPlan buildPlan(String planId, Map<String, Object> resolvedSlots, UserContext ctx) {
+    public ExecutionPlan buildPlan(String planId, IntentType intent, Map<String, Object> resolvedSlots, UserContext ctx) {
         Map<String, Object> rs = resolvedSlots == null ? new LinkedHashMap<>() : resolvedSlots;
+        IntentType type = intent == null ? IntentType.GROUP_CREATE : intent;
+        switch (type) {
+            case GROUP_EXECUTE: return buildGroupExecutePlan(planId, rs, ctx);
+            case GROUP_ANALYZE: return buildGroupAnalyzePlan(planId, rs, ctx);
+            case GROUP_EXPORT:  return buildGroupExportPlan(planId, rs, ctx);
+            case LABEL_CREATE:  return buildLabelCreatePlan(planId, rs);
+            case GROUP_CREATE:
+            default:            return buildGroupCreatePlan(planId, rs, ctx);
+        }
+    }
+
+    /**
+     * GROUP_CREATE：含 dry-run 预估与自动命名回写（Phase 1 验证过的原逻辑）。
+     */
+    @SuppressWarnings("unchecked")
+    private ExecutionPlan buildGroupCreatePlan(String planId, Map<String, Object> rs, UserContext ctx) {
 
         String entityId = str(rs.get("entity_identifier_id"));
         String entityName = resolveEntityName(entityId, ctx);
@@ -135,6 +154,175 @@ public class GroupWorkflowAgent {
                 .fields(fields)
                 .warnings(warnings)
                 .reason(StringUtils.isNotBlank(groupDesc) ? groupDesc : null)
+                .build();
+    }
+
+    /**
+     * GROUP_EXECUTE：触发已有人群的计算（无 dry-run 预估）。
+     */
+    private ExecutionPlan buildGroupExecutePlan(String planId, Map<String, Object> rs, UserContext ctx) {
+        String groupId = str(rs.get("group_id"));
+        String groupName = str(rs.get("group_name"));
+        if (StringUtils.isBlank(groupName)) {
+            groupName = resolveGroupName(groupId, ctx);
+        }
+        List<ExecutionPlan.PlanField> fields = new ArrayList<>();
+        fields.add(field("目标人群", groupName, ExecutionPlan.PlanField.KIND_TARGET));
+        fields.add(field("触发方式", "手动触发（立即排队计算）", ExecutionPlan.PlanField.KIND_TEXT));
+        List<String> warnings = new ArrayList<>();
+        warnings.add("执行将触发人群计算任务，消耗计算资源；重复执行会生成新的任务实例。");
+        return ExecutionPlan.builder()
+                .planId(planId)
+                .intent("GROUP_EXECUTE")
+                .action("执行人群计算")
+                .title("执行人群计算：" + groupName)
+                .summary("已为你生成人群计算执行计划：《" + groupName + "》。请确认后点击「批准执行」，或「取消」放弃。")
+                .fields(fields)
+                .warnings(warnings)
+                .build();
+    }
+
+    /**
+     * GROUP_ANALYZE：保存人群分析配置（无 dry-run 预估；名称缺省自动生成并回写）。
+     */
+    private ExecutionPlan buildGroupAnalyzePlan(String planId, Map<String, Object> rs, UserContext ctx) {
+        String groupId = str(rs.get("group_id"));
+        String groupName = str(rs.get("group_name"));
+        if (StringUtils.isBlank(groupName)) {
+            groupName = resolveGroupName(groupId, ctx);
+        }
+        List<String> labelNames = stringList(rs.get("label_names"));
+        String labelText = labelNames.isEmpty() ? "（未指定）" : String.join("、", labelNames);
+
+        String analysisName = str(rs.get("analysis_name"));
+        boolean autoName = false;
+        if (StringUtils.isBlank(analysisName)) {
+            analysisName = groupName + "_分析_" + new SimpleDateFormat("yyyyMMddHHmmss").format(new Date());
+            autoName = true;
+        }
+        // 回写最终分析名：保证「计划预览展示的名称」与「审批后执行落库的名称」完全一致
+        rs.put("analysis_name", analysisName);
+
+        List<String> compareIds = stringList(rs.get("compare_group_ids"));
+        String compareText = compareIds.isEmpty() ? null : resolveGroupNames(compareIds, ctx);
+
+        List<ExecutionPlan.PlanField> fields = new ArrayList<>();
+        fields.add(field("分析名称", analysisName, ExecutionPlan.PlanField.KIND_TEXT));
+        fields.add(field("目标人群", groupName, ExecutionPlan.PlanField.KIND_TARGET));
+        fields.add(field("分析标签", labelText, ExecutionPlan.PlanField.KIND_TEXT));
+        if (compareText != null) {
+            fields.add(field("对比人群", compareText, ExecutionPlan.PlanField.KIND_TARGET));
+        }
+        String desc = str(rs.get("analysis_desc"));
+        if (StringUtils.isNotBlank(desc)) {
+            fields.add(field("分析描述", desc, ExecutionPlan.PlanField.KIND_TEXT));
+        }
+        List<String> warnings = new ArrayList<>();
+        if (autoName) {
+            warnings.add("未指定分析名称，已自动命名为「" + analysisName + "」。");
+        }
+        return ExecutionPlan.builder()
+                .planId(planId)
+                .intent("GROUP_ANALYZE")
+                .action("保存人群分析")
+                .title("保存人群分析：" + analysisName)
+                .summary("已为你生成人群分析计划：《" + analysisName + "》，分析人群《" + groupName
+                        + "》。请核对后点击「批准执行」，或「取消」放弃。")
+                .fields(fields)
+                .warnings(warnings)
+                .reason(StringUtils.isNotBlank(desc) ? desc : null)
+                .build();
+    }
+
+    /**
+     * GROUP_EXPORT：创建人群投递任务（execute_now=true 时审批后立即触发投递；名称缺省自动生成并回写）。
+     */
+    private ExecutionPlan buildGroupExportPlan(String planId, Map<String, Object> rs, UserContext ctx) {
+        String groupId = str(rs.get("group_id"));
+        String groupName = str(rs.get("group_name"));
+        if (StringUtils.isBlank(groupName)) {
+            groupName = resolveGroupName(groupId, ctx);
+        }
+        String datasourceName = StringUtils.defaultIfBlank(str(rs.get("datasource_name")), str(rs.get("datasource_id")));
+        String tableName = str(rs.get("table_name"));
+        String targetColumn = str(rs.get("target_column"));
+        boolean executeNow = Boolean.parseBoolean(str(rs.get("execute_now")));
+
+        String exportName = str(rs.get("export_name"));
+        boolean autoName = false;
+        if (StringUtils.isBlank(exportName)) {
+            exportName = groupName + "_投递_" + new SimpleDateFormat("yyyyMMddHHmmss").format(new Date());
+            autoName = true;
+        }
+        // 回写最终投递任务名：保证预览与落库一致
+        rs.put("export_name", exportName);
+
+        List<ExecutionPlan.PlanField> fields = new ArrayList<>();
+        fields.add(field("投递任务名称", exportName, ExecutionPlan.PlanField.KIND_TEXT));
+        fields.add(field("投递人群", groupName, ExecutionPlan.PlanField.KIND_TARGET));
+        fields.add(field("目标数据源", datasourceName, ExecutionPlan.PlanField.KIND_TARGET));
+        fields.add(field("目标表", tableName, ExecutionPlan.PlanField.KIND_TEXT));
+        fields.add(field("目标列", targetColumn, ExecutionPlan.PlanField.KIND_TEXT));
+        fields.add(field("立即执行", executeNow ? "是（审批后立即触发投递）" : "否（仅创建任务）", ExecutionPlan.PlanField.KIND_TEXT));
+        String desc = str(rs.get("export_desc"));
+        if (StringUtils.isNotBlank(desc)) {
+            fields.add(field("投递描述", desc, ExecutionPlan.PlanField.KIND_TEXT));
+        }
+        List<String> warnings = new ArrayList<>();
+        warnings.add("投递为敏感写操作：将把人群数据写入目标数据源的表「"
+                + tableName + (StringUtils.isBlank(targetColumn) ? "" : "." + targetColumn) + "」。");
+        if (executeNow) {
+            warnings.add("已选择立即执行：审批通过后将立刻触发投递任务。");
+        }
+        if (autoName) {
+            warnings.add("未指定投递任务名称，已自动命名为「" + exportName + "」。");
+        }
+        return ExecutionPlan.builder()
+                .planId(planId)
+                .intent("GROUP_EXPORT")
+                .action("创建人群投递")
+                .title("创建人群投递：" + exportName)
+                .summary("已为你生成人群投递计划：《" + exportName + "》，把《" + groupName + "》投递到 "
+                        + datasourceName + " 的表「" + tableName + "」。请核对后点击「批准执行」，或「取消」放弃。")
+                .fields(fields)
+                .warnings(warnings)
+                .reason(StringUtils.isNotBlank(desc) ? desc : null)
+                .build();
+    }
+
+    /**
+     * LABEL_CREATE：创建标签（数据集字段绑定；无 dry-run 预估）。
+     */
+    private ExecutionPlan buildLabelCreatePlan(String planId, Map<String, Object> rs) {
+        String labelName = str(rs.get("label_name"));
+        String datasetName = StringUtils.defaultIfBlank(str(rs.get("dataset_name")), str(rs.get("dataset_id")));
+        String fieldName = str(rs.get("dataset_field_name"));
+        String dataTypeText = dataTypeLabel(rs.get("label_data_type"));
+
+        List<ExecutionPlan.PlanField> fields = new ArrayList<>();
+        fields.add(field("标签名称", labelName, ExecutionPlan.PlanField.KIND_TEXT));
+        fields.add(field("所属实体", str(rs.get("entity_identifier_id")), ExecutionPlan.PlanField.KIND_TEXT));
+        fields.add(field("绑定数据集", datasetName, ExecutionPlan.PlanField.KIND_TARGET));
+        fields.add(field("绑定字段", fieldName, ExecutionPlan.PlanField.KIND_TEXT));
+        if (StringUtils.isNotBlank(dataTypeText)) {
+            fields.add(field("数据类型", dataTypeText, ExecutionPlan.PlanField.KIND_TEXT));
+        }
+        String desc = str(rs.get("label_desc"));
+        if (StringUtils.isNotBlank(desc)) {
+            fields.add(field("标签描述", desc, ExecutionPlan.PlanField.KIND_TEXT));
+        }
+        List<String> warnings = new ArrayList<>();
+        warnings.add("标签数据类型已按绑定字段「" + fieldName + "」的真实类型自动确定。");
+        return ExecutionPlan.builder()
+                .planId(planId)
+                .intent("LABEL_CREATE")
+                .action("创建标签")
+                .title("创建标签：" + labelName)
+                .summary("已为你生成标签创建计划：《" + labelName + "》，绑定数据集「" + datasetName
+                        + "」的字段「" + fieldName + "」。请核对后点击「批准执行」，或「取消」放弃。")
+                .fields(fields)
+                .warnings(warnings)
+                .reason(StringUtils.isNotBlank(desc) ? desc : null)
                 .build();
     }
 
@@ -261,6 +449,64 @@ public class GroupWorkflowAgent {
 
     private static String str(Object o) {
         return o == null ? "" : String.valueOf(o);
+    }
+
+    /** 对象→字符串列表（解析槽位里的 List 值，容忍 null/非列表）。 */
+    @SuppressWarnings("unchecked")
+    private static List<String> stringList(Object o) {
+        List<String> list = new ArrayList<>();
+        if (o instanceof List) {
+            for (Object item : (List<Object>) o) {
+                if (item != null && StringUtils.isNotBlank(String.valueOf(item))) {
+                    list.add(String.valueOf(item));
+                }
+            }
+        }
+        return list;
+    }
+
+    /** 标签数据类型码→可读文本。 */
+    private static String dataTypeLabel(Object dataType) {
+        String v = str(dataType);
+        switch (v) {
+            case "1": return "文本型";
+            case "2": return "数值型";
+            case "3": return "时间型";
+            default:  return v;
+        }
+    }
+
+    /** 按人群ID解析名称（计划展示用；失败回退展示ID）。 */
+    private String resolveGroupName(String groupId, UserContext ctx) {
+        if (StringUtils.isBlank(groupId)) {
+            return "";
+        }
+        return resolveGroupNames(Collections.singletonList(groupId), ctx);
+    }
+
+    /** 批量按人群ID解析名称（顿号连接；失败回退展示ID）。 */
+    private String resolveGroupNames(List<String> groupIds, UserContext ctx) {
+        if (groupIds == null || groupIds.isEmpty()) {
+            return "";
+        }
+        try {
+            List<GroupDTO> all = semanticCatalog.listGroups(null, ctx);
+            List<String> names = new ArrayList<>();
+            for (String id : groupIds) {
+                String name = id;
+                for (GroupDTO g : all) {
+                    if (id.equals(g.getGroupId())) {
+                        name = StringUtils.defaultIfBlank(g.getGroupName(), id);
+                        break;
+                    }
+                }
+                names.add(name);
+            }
+            return String.join("、", names);
+        } catch (Exception e) {
+            log.warn("[plan] 解析人群名失败，回退展示ID: err={}", e.getMessage());
+            return String.join("、", groupIds);
+        }
     }
 
     private static String sha256Hex(String raw) {

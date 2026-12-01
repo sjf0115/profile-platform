@@ -1,0 +1,49 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "GROUP_ANALYZE 槽位 Schema",
+  "description": "人群分析意图（GROUP_ANALYZE）的结构化输出约束。本意图为写域：把「目标人群 + 分析标签」的分析配置固化保存（对齐 save_group_analysis）；仅想查看分布而不保存的只读诉求不属于本意图。enum 为运行时占位（形如 <...> 的字符串），由 SlotExtractor 按用户权限召回人群/可分析标签候选后注入，模型直接选合法值；enum 外口语名回退 fuzzy resolve。核心槽绝不放顶层 required，以保住 clarification_needed 逃逸口。",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "group": {
+      "description": "分析的目标人群（名称或ID）。取值由运行时按用户权限注入 enum，模型只能选合法人群名。",
+      "enum": ["<已有人群，按权限注入>"]
+    },
+    "labels": {
+      "description": "要分析的标签列表（至少一个）。取值由运行时按权限注入 enum（可分析标签），模型只能选合法标签名。",
+      "type": "array",
+      "items": {
+        "enum": ["<可分析标签，按权限注入>"]
+      }
+    },
+    "compare_groups": {
+      "description": "对比人群列表（可选）。取值由运行时按用户权限注入 enum。",
+      "type": "array",
+      "items": {
+        "enum": ["<已有人群，按权限注入>"]
+      }
+    },
+    "analysis_name": {
+      "description": "分析名称。可选；缺省时由系统按「人群名+标签」自动生成。",
+      "type": ["string", "null"]
+    },
+    "analysis_desc": {
+      "description": "分析描述。可选。",
+      "type": ["string", "null"]
+    },
+    "clarification_needed": {
+      "description": "澄清逃逸字段：当目标人群或分析标签缺失/歧义时，用一句自然语言说明还需要用户补充什么。一旦填写本字段，不得同时给出臆测的 group/labels。",
+      "type": "string"
+    }
+  },
+  "anyOf": [
+    {
+      "description": "正常路径：给出目标人群与分析标签。",
+      "required": ["group", "labels"]
+    },
+    {
+      "description": "澄清路径：信息不足时仅给出 clarification_needed。",
+      "required": ["clarification_needed"]
+    }
+  ]
+}

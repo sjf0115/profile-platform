@@ -4,6 +4,7 @@ import com.data.profile.common.utils.JSONUtils;
 import com.data.profile.web.agent.config.AgentProperties;
 import com.data.profile.web.agent.intent.IntentResult;
 import com.data.profile.web.agent.intent.IntentType;
+import com.data.profile.web.agent.support.AgentMonitorLog;
 import com.data.profile.web.dao.AgentTraceMapper;
 import com.data.profile.web.model.AgentTrace;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -133,6 +134,10 @@ public class IntentRouter {
                 confidence = result.getConfidence();
                 log.info("[shadow-intent] sessionId={}, turnNo={}, intent={}, confidence={}, lowConfidence={}",
                         sessionId, turnNo, intentName, confidence, result.isLowConfidence());
+                AgentMonitorLog.emit(AgentMonitorLog.STAGE_INTENT, sessionId,
+                        "mode", PHASE_SHADOW, "turnNo", turnNo, "intent", intentName,
+                        "confidence", confidence, "low", result.isLowConfidence(),
+                        "latencyMs", System.currentTimeMillis() - start);
             } catch (Exception e) {
                 status = "error";
                 log.warn("[shadow-intent] 分类异常: sessionId={}, err={}", sessionId, e.getMessage());
@@ -166,6 +171,10 @@ public class IntentRouter {
     public IntentResult classifyLive(String sessionId, Integer turnNo, String userId, String userMessage) {
         long start = System.currentTimeMillis();
         IntentResult result = classify(userMessage);
+        AgentMonitorLog.emit(AgentMonitorLog.STAGE_INTENT, sessionId,
+                "mode", PHASE_LIVE, "turnNo", turnNo, "intent", result.getIntent().name(),
+                "confidence", result.getConfidence(), "low", result.isLowConfidence(),
+                "latencyMs", System.currentTimeMillis() - start);
         try {
             AgentTrace trace = AgentTrace.builder()
                     .sessionId(sessionId)

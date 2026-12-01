@@ -67,8 +67,11 @@ agent:
   api-key: ${DASHSCOPE_API_KEY:}
   # qwen-plus 免费额度已耗尽（403 AllocationQuota.FreeTierOnly），切换为仍有免费额度的模型；
   # 如需临时换模型可用环境变量 DASHSCOPE_MODEL_NAME 覆盖
-  model-name: ${DASHSCOPE_MODEL_NAME:qwen3.8-max-0902}
+  model-name: ${DASHSCOPE_MODEL_NAME:qwen3.7-flash}
   stream: true
+  # 对话 Agent 思考模式（DashScope enable_thinking）：开启后前端展示 DeepSeek 式可折叠思考块；
+  # 仅作用于对话 Agent 专用模型，意图路由/槽位抽取等结构化输出调用不受影响
+  enable-thinking: true
   max-iters: 10
   max-history-messages: 40
   # Phase 0：意图路由 shadow 模式（异步分类仅写 profile_agent_trace + 日志，不改变现有对话行为）

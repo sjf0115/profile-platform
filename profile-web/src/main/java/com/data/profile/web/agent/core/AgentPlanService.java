@@ -4,6 +4,7 @@ import com.data.profile.common.utils.JSONUtils;
 import com.data.profile.web.agent.dto.PlanResultVO;
 import com.data.profile.web.agent.exec.DeterministicExecutor;
 import com.data.profile.web.agent.guard.Guardrails;
+import com.data.profile.web.agent.support.AgentMonitorLog;
 import com.data.profile.web.dao.AgentTaskStateMapper;
 import com.data.profile.web.dao.AgentTraceMapper;
 import com.data.profile.web.model.AgentTaskState;
@@ -73,7 +74,11 @@ public class AgentPlanService {
             return PlanResultVO.builder().planId(planId).status(AgentTaskState.STATUS_FAILED)
                     .success(false).message("计划不存在或无权操作").build();
         }
-        return approved ? approveAndExecute(state, ctx) : reject(state);
+        PlanResultVO result = approved ? approveAndExecute(state, ctx) : reject(state);
+        AgentMonitorLog.emit(AgentMonitorLog.STAGE_APPROVE, state.getSessionId(),
+                "planId", planId, "decision", approved ? "approved" : "rejected",
+                "intent", state.getIntent(), "status", result.getStatus(), "success", result.isSuccess());
+        return result;
     }
 
     /**
@@ -222,7 +227,8 @@ public class AgentPlanService {
         }
         try {
             int turnNo = agentSessionService.nextTurnNo(state.getSessionId());
-            agentSessionService.saveAssistantTurn(state.getSessionId(), text, null, turnNo,
+            // 审批摘要非流式产生，无工具轨迹与思考过程
+            agentSessionService.saveAssistantTurn(state.getSessionId(), text, null, null, null, turnNo,
                     AgentSessionService.STATUS_OK);
             agentSessionService.touch(state.getSessionId());
         } catch (Exception e) {

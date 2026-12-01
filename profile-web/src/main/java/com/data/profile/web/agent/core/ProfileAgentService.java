@@ -9,6 +9,7 @@ import com.data.profile.web.agent.intent.IntentType;
 import com.data.profile.web.agent.router.IntentRouter;
 import com.data.profile.web.agent.router.SlotExtractor;
 import com.data.profile.web.agent.router.SlotResolver;
+import com.data.profile.web.agent.support.AgentMonitorLog;
 import com.data.profile.web.agent.workflow.ExecutionPlan;
 import com.data.profile.web.agent.workflow.GroupWorkflowAgent;
 import com.data.profile.web.dao.AgentTaskStateMapper;
@@ -23,6 +24,9 @@ import io.agentscope.core.event.AgentEvent;
 import io.agentscope.core.event.CustomEvent;
 import io.agentscope.core.event.RequireUserConfirmEvent;
 import io.agentscope.core.event.TextBlockDeltaEvent;
+import io.agentscope.core.event.ThinkingBlockDeltaEvent;
+import io.agentscope.core.event.ThinkingBlockEndEvent;
+import io.agentscope.core.event.ThinkingBlockStartEvent;
 import io.agentscope.core.event.ToolCallStartEvent;
 import io.agentscope.core.event.ToolResultEndEvent;
 import io.agentscope.core.message.Msg;
@@ -227,15 +231,17 @@ public class ProfileAgentService {
 
         StringBuilder replyAccumulator = new StringBuilder();
         List<HistoryTurnVO.ToolStep> trace = Collections.synchronizedList(new ArrayList<>());
+        ThinkingTracker thinking = new ThinkingTracker();
         boolean firstTurn = userTurnNo <= 1;
 
         // 监督者路由：在订阅时（boundedElastic 线程）同步分类并按意图分发到专家 Agent，绝不阻塞请求线程
         return Flux.defer(() -> routeAndStream(sessionId, userTurnNo, userId, userMessage, snapshot, runtimeContext, userContext))
-                .doOnNext(event -> collect(event, replyAccumulator, trace))
+                .doOnNext(event -> collect(event, replyAccumulator, trace, thinking))
                 .doFinally(signal -> {
                     // 无论正常完成/用户中断(cancel)/异常，都释放并发锁并落盘助手轮次，保证前后端一致
                     releaseSession(sessionId);
                     finalizeTrace(trace);
+                    thinking.close();
                     String reply = replyAccumulator.toString();
                     String status;
                     String content;
@@ -250,7 +256,9 @@ public class ProfileAgentService {
                         content = StringUtils.isBlank(reply) ? "（本轮无文本回复）" : reply;
                     }
                     try {
+                        String thinkingText = StringUtils.trimToNull(thinking.text());
                         agentSessionService.saveAssistantTurn(sessionId, content, trace,
+                                thinkingText, thinkingText != null ? thinking.totalMs() : null,
                                 turn.getAssistantTurnNo(), status);
                         agentSessionService.touch(sessionId);
                     } catch (Exception e) {
@@ -269,8 +277,9 @@ public class ProfileAgentService {
      *
      * <ul>
      *   <li>META_QUERY / FALLBACK → 只读 {@code metaQaAgent}（仅语义工具）；</li>
-     *   <li>GROUP_CREATE → 槽位流水线（抽取→解析→澄清）后生成执行计划并下发 {@code plan_preview}（审批后确定性执行）；</li>
-     *   <li>其余写意图 → Phase 1 暂走现有全工具 {@code profileReActAgent}（Phase 2 换为工作流 Agent）。</li>
+     *   <li>五个写意图（GROUP_CREATE / GROUP_EXECUTE / GROUP_ANALYZE / GROUP_EXPORT / LABEL_CREATE）
+     *       → 槽位流水线（抽取→解析→澄清）后生成执行计划并下发 {@code plan_preview}（审批后确定性执行）；</li>
+     *   <li>COMPOSITE 等其余意图 → 现有全工具 {@code profileReActAgent} 兜底。</li>
      * </ul>
      * 路由未开启/分类异常/空消息都安全回退到主 ReAct，保证对话不中断。
      */
@@ -296,70 +305,86 @@ public class ProfileAgentService {
             case FALLBACK:
                 return metaQaAgent.streamEvents(snapshot, runtimeContext);
             case GROUP_CREATE:
-                return groupCreateSlotFlow(sessionId, userTurnNo, userId, userMessage,
+            case GROUP_EXECUTE:
+            case GROUP_ANALYZE:
+            case GROUP_EXPORT:
+            case LABEL_CREATE:
+                return writeIntentSlotFlow(type, sessionId, userTurnNo, userId, userMessage,
                         snapshot, runtimeContext, userContext, intent);
             default:
-                // LABEL_CREATE / GROUP_EXECUTE / GROUP_ANALYZE / GROUP_EXPORT / COMPOSITE
+                // COMPOSITE 等：继续走全工具 ReAct 兜底
                 return profileReActAgent.streamEvents(snapshot, runtimeContext);
         }
     }
 
     /**
-     * GROUP_CREATE 试点槽位流水线：SlotExtract（LLM 结构化输出 + enum 注入）→ SlotResolve（Java 确定性）。
+     * 写意图槽位流水线（五意图通用）：SlotExtract（LLM 结构化输出 + enum 注入）→ SlotResolve（Java 确定性）。
      * 缺槽/歧义→澄清短路（仅发 clarify 事件）；解析完成→生成执行计划并下发 plan_preview，
      * 由用户一次审批后经 {@code AgentPlanService}/{@code DeterministicExecutor} 确定性落库（LLM 退出写路径）。
+     * 流水线任意环节异常都回退全工具 {@code profileReActAgent}，保证对话不中断。
      */
-    private Flux<AgentEvent> groupCreateSlotFlow(String sessionId, int userTurnNo, String userId, String userMessage,
-                                                 List<Msg> snapshot, RuntimeContext runtimeContext,
+    private Flux<AgentEvent> writeIntentSlotFlow(IntentType type, String sessionId, int userTurnNo, String userId,
+                                                 String userMessage, List<Msg> snapshot, RuntimeContext runtimeContext,
                                                  UserContext userContext, IntentResult intent) {
         IntentResult resolved;
         JsonNode rawSlots;
         try {
-            rawSlots = slotExtractor.extractGroupCreate(userMessage, userContext);
-            resolved = slotResolver.resolveGroupCreate(rawSlots, userContext);
+            rawSlots = slotExtractor.extract(sessionId, type, userMessage, userContext);
+            resolved = slotResolver.resolve(type, rawSlots, userContext);
             resolved.setConfidence(intent.getConfidence());
             resolved.setLowConfidence(intent.isLowConfidence());
+            AgentMonitorLog.emit(AgentMonitorLog.STAGE_SLOT_RESOLVE, sessionId,
+                    "intent", type.name(),
+                    "status", resolved.isNeedClarify() ? "clarify" : "complete",
+                    "rawSlotsNull", rawSlots == null,
+                    "clarifyCount", resolved.getClarifications() == null ? 0 : resolved.getClarifications().size());
         } catch (Exception e) {
-            log.warn("GROUP_CREATE 槽位流水线异常，回退主 ReAct: sessionId={}, err={}", sessionId, e.getMessage());
+            log.warn("{} 槽位流水线异常，回退主 ReAct: sessionId={}, err={}", type, sessionId, e.getMessage());
+            AgentMonitorLog.emit(AgentMonitorLog.STAGE_SLOT_RESOLVE, sessionId,
+                    "intent", type.name(), "status", "error", "err", e.getMessage());
             return profileReActAgent.streamEvents(snapshot, runtimeContext);
         }
-        recordSlotTrace(sessionId, userTurnNo, userId, resolved, rawSlots);
+        recordSlotTrace(sessionId, userTurnNo, userId, type, resolved, rawSlots);
         if (resolved.isNeedClarify()) {
             return clarifyFlux(resolved);
         }
         try {
             return planPreviewFlux(sessionId, userTurnNo, userId, resolved, userContext);
         } catch (Exception e) {
-            log.warn("GROUP_CREATE 计划生成异常，回退主 ReAct: sessionId={}, err={}", sessionId, e.getMessage());
+            log.warn("{} 计划生成异常，回退主 ReAct: sessionId={}, err={}", type, sessionId, e.getMessage());
             return profileReActAgent.streamEvents(snapshot, runtimeContext);
         }
     }
 
     /**
-     * 生成 GROUP_CREATE 执行计划（含 dry-run 预估）→ 落库待审批任务态（status=pending）→ 写计划轨迹 →
+     * 生成写意图执行计划（GROUP_CREATE 含 dry-run 预估）→ 落库待审批任务态（status=pending）→ 写计划轨迹 →
      * 下发 {@code plan_preview} 事件（携带计划摘要文本 + 结构化计划）。审批经独立 REST 往返
      * （{@code POST /agent/plan/approve}）由 {@code AgentPlanService} 做状态机 CAS/幂等/确定性执行。
      */
     private Flux<AgentEvent> planPreviewFlux(String sessionId, int userTurnNo, String userId,
                                              IntentResult resolved, UserContext userContext) {
+        IntentType type = resolved.getIntent() == null ? IntentType.GROUP_CREATE : resolved.getIntent();
         String planId = UUID.randomUUID().toString();
         Map<String, Object> resolvedSlots = resolved.getResolvedSlots();
-        ExecutionPlan plan = groupWorkflowAgent.buildPlan(planId, resolvedSlots, userContext);
+        ExecutionPlan plan = groupWorkflowAgent.buildPlan(planId, type, resolvedSlots, userContext);
         String idempotencyKey = GroupWorkflowAgent.idempotencyKey(
-                IntentType.GROUP_CREATE.name(), resolvedSlots, userId);
+                type.name(), resolvedSlots, userId);
 
         agentTaskStateMapper.insert(AgentTaskState.builder()
                 .planId(planId)
                 .sessionId(sessionId)
                 .turnNo(userTurnNo)
                 .userId(userId)
-                .intent(IntentType.GROUP_CREATE.name())
+                .intent(type.name())
                 .idempotencyKey(idempotencyKey)
                 .resolvedSlots(JSONUtils.toJsonString(resolvedSlots))
                 .plan(JSONUtils.toJsonString(plan))
                 .status(AgentTaskState.STATUS_PENDING)
                 .build());
-        recordPlanTrace(sessionId, userTurnNo, userId, plan);
+        recordPlanTrace(sessionId, userTurnNo, userId, type, plan);
+        AgentMonitorLog.emit(AgentMonitorLog.STAGE_PLAN, sessionId,
+                "planId", planId, "intent", type.name(),
+                "fields", plan.getFields() == null ? 0 : plan.getFields().size());
 
         Map<String, Object> value = new LinkedHashMap<>();
         value.put("text", plan.getSummary());
@@ -370,14 +395,14 @@ public class ProfileAgentService {
     /**
      * 写入计划生成阶段结构化轨迹（plan JSON 留痕），失败被吞掉不影响主流程。
      */
-    private void recordPlanTrace(String sessionId, int userTurnNo, String userId, ExecutionPlan plan) {
+    private void recordPlanTrace(String sessionId, int userTurnNo, String userId, IntentType type, ExecutionPlan plan) {
         try {
             agentTraceMapper.insert(AgentTrace.builder()
                     .sessionId(sessionId)
                     .turnNo(userTurnNo)
                     .userId(userId)
                     .phase(PHASE_PLAN)
-                    .intent(IntentType.GROUP_CREATE.name())
+                    .intent(type.name())
                     .plan(JSONUtils.toJsonString(plan))
                     .status("ok")
                     .build());
@@ -402,10 +427,9 @@ public class ProfileAgentService {
     private String buildClarifyText(IntentResult result) {
         List<IntentResult.Clarification> cs = result.getClarifications();
         if (cs == null || cs.isEmpty()) {
-            return StringUtils.defaultIfBlank(result.getClarificationText(),
-                    "请补充人群圈选条件（实体、标签、操作符、取值）。");
+            return StringUtils.defaultIfBlank(result.getClarificationText(), clarifyFallback(result.getIntent()));
         }
-        StringBuilder sb = new StringBuilder("为了准确完成人群圈选，请补充以下信息：\n");
+        StringBuilder sb = new StringBuilder(clarifyPrefix(result.getIntent()));
         int idx = 1;
         for (IntentResult.Clarification c : cs) {
             sb.append(idx++).append(". ").append(StringUtils.defaultString(c.getQuestion()));
@@ -429,6 +453,33 @@ public class ProfileAgentService {
             sb.append("\n");
         }
         return sb.toString().trim();
+    }
+
+    /**
+     * 按意图生成澄清问句前缀（避免对非 GROUP_CREATE 意图误显示「人群圈选」）。
+     */
+    private static String clarifyPrefix(IntentType intent) {
+        if (intent == null) {
+            return "为了准确完成操作，请补充以下信息：\n";
+        }
+        switch (intent) {
+            case GROUP_CREATE:  return "为了准确完成人群圈选，请补充以下信息：\n";
+            case GROUP_EXECUTE: return "为了准确触发人群计算，请补充以下信息：\n";
+            case GROUP_ANALYZE: return "为了准确保存人群分析，请补充以下信息：\n";
+            case GROUP_EXPORT:  return "为了准确创建人群投递，请补充以下信息：\n";
+            case LABEL_CREATE:  return "为了准确创建标签，请补充以下信息：\n";
+            default:            return "为了准确完成操作，请补充以下信息：\n";
+        }
+    }
+
+    /**
+     * 无结构化澄清项时的兜底话术（按意图区分）。
+     */
+    private static String clarifyFallback(IntentType intent) {
+        if (intent == IntentType.GROUP_CREATE) {
+            return "请补充人群圈选条件（实体、标签、操作符、取值）。";
+        }
+        return "请补充完成该操作所需的信息。";
     }
 
     /**
@@ -518,14 +569,15 @@ public class ProfileAgentService {
     /**
      * 写入 slot 解析阶段结构化轨迹（raw/resolved 双留痕 + 是否澄清），失败被吞掉不影响主流程。
      */
-    private void recordSlotTrace(String sessionId, int userTurnNo, String userId, IntentResult resolved, JsonNode rawSlots) {
+    private void recordSlotTrace(String sessionId, int userTurnNo, String userId, IntentType type,
+                                 IntentResult resolved, JsonNode rawSlots) {
         try {
             agentTraceMapper.insert(AgentTrace.builder()
                     .sessionId(sessionId)
                     .turnNo(userTurnNo)
                     .userId(userId)
                     .phase(PHASE_SLOT)
-                    .intent(IntentType.GROUP_CREATE.name())
+                    .intent(type.name())
                     .confidence(resolved.getConfidence())
                     .rawSlots(rawSlots == null ? null : rawSlots.toString())
                     .resolvedSlots(JSONUtils.toJsonString(resolved.getResolvedSlots()))
@@ -572,10 +624,17 @@ public class ProfileAgentService {
     }
 
     /**
-     * 流式事件采集：累积增量文本、记录工具调用开始/结束状态。
+     * 流式事件采集：累积增量文本、记录工具调用开始/结束状态、采集思考过程与耗时。
      */
-    private void collect(AgentEvent event, StringBuilder replyAccumulator, List<HistoryTurnVO.ToolStep> trace) {
-        if (event instanceof TextBlockDeltaEvent) {
+    private void collect(AgentEvent event, StringBuilder replyAccumulator,
+                         List<HistoryTurnVO.ToolStep> trace, ThinkingTracker thinking) {
+        if (event instanceof ThinkingBlockStartEvent) {
+            thinking.onStart();
+        } else if (event instanceof ThinkingBlockDeltaEvent) {
+            thinking.onDelta(((ThinkingBlockDeltaEvent) event).getDelta());
+        } else if (event instanceof ThinkingBlockEndEvent) {
+            thinking.onEnd();
+        } else if (event instanceof TextBlockDeltaEvent) {
             String delta = ((TextBlockDeltaEvent) event).getDelta();
             if (delta != null) {
                 replyAccumulator.append(delta);
@@ -630,6 +689,50 @@ public class ProfileAgentService {
                     step.setState(STEP_ERROR);
                 }
             }
+        }
+    }
+
+    /**
+     * 思考过程采集器：累积 ThinkingBlock 增量文本，并按 Start→End 相位累加思考实际耗时。
+     *
+     * <p>ReAct 多轮迭代可能产生多个思考块，文本聚合为一段、耗时求和；
+     * 流结束（含中断/异常）时 {@link #close()} 兜底关闭未闭合相位。</p>
+     */
+    private static final class ThinkingTracker {
+        private final StringBuilder text = new StringBuilder();
+        private long phaseStartMs = 0L;
+        private long totalMs = 0L;
+
+        void onStart() {
+            if (phaseStartMs == 0L) {
+                phaseStartMs = System.currentTimeMillis();
+            }
+        }
+
+        void onDelta(String delta) {
+            if (delta != null) {
+                text.append(delta);
+            }
+        }
+
+        void onEnd() {
+            if (phaseStartMs > 0L) {
+                totalMs += System.currentTimeMillis() - phaseStartMs;
+                phaseStartMs = 0L;
+            }
+        }
+
+        /** 兜底关闭未闭合相位（中断/异常等无 End 事件场景）。 */
+        void close() {
+            onEnd();
+        }
+
+        String text() {
+            return text.toString();
+        }
+
+        long totalMs() {
+            return totalMs;
         }
     }
 }

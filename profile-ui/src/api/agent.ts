@@ -5,6 +5,7 @@ import type { ApiResponse } from '@/types'
 /**
  * AI 助手后端下发的流式事件（data 均为单行 JSON）。
  * - session：首个事件，回传 sessionId 用于续接会话
+ * - thinking：模型思考过程增量（渲染为 DeepSeek 式可折叠思考块）
  * - delta：助手回复的增量文本
  * - tool：开始调用某个工具
  * - tool_result：工具调用结束（state: SUCCESS/ERROR/...）
@@ -79,6 +80,7 @@ export type AgentStreamEvent =
       assistantTurnNo?: number
     }
   | { type: 'delta'; content: string }
+  | { type: 'thinking'; content: string }
   | { type: 'tool'; name: string }
   | { type: 'tool_result'; name: string; state: string }
   | { type: 'confirm'; tools: string[] }
@@ -207,6 +209,10 @@ export interface HistoryTurn {
   /** 消息序号（编辑历史消息后截断重发用） */
   turn_no?: number
   tools: HistoryToolStep[]
+  /** 模型思考过程全文（思考模式开启时落盘） */
+  thinking?: string
+  /** 思考累计耗时（毫秒） */
+  think_ms?: number
 }
 
 /** AI 助手会话管理 API（MySQL 持久化会话） */

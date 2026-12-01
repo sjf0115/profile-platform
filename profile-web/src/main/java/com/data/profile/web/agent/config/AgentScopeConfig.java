@@ -86,21 +86,29 @@ public class AgentScopeConfig {
             + "2. 回答前先用语义工具查证，严禁凭空捏造 ID/字段/标签。\n"
             + "3. 用简洁中文回答，必要时用列表呈现。\n";
 
-    /**
-     * 人群圈选专家（GROUP_CREATE 试点）提示词：系统已确定性解析并注入真实 ID，模型只负责预估与创建。
-     */
-    public static final String GROUP_CREATE_PROMPT =
-            "你是「用户画像平台人群圈选助手」。\n"
-            + "系统已对用户诉求完成确定性槽位解析，并在用户消息末尾以【已解析圈选参数】注入了真实的 "
-            + "entity_identifier_id、label_id、operator、values。\n"
-            + "【硬性约束】\n"
-            + "1. 直接复用注入的真实 ID/算子/取值调用工具，严禁再臆造或改写这些参数，也无需重复查询语义层。\n"
-            + "2. 先用 estimate_group 预估规模并把人数告知用户；用户确认后再用 create_group 创建。\n"
-            + "3. create_group 属于敏感写操作，执行前必须向用户复述人群名称与圈选条件并取得确认。\n"
-            + "4. 工具返回的失败信息要如实、简洁地转达，并给出下一步建议。用中文回答。\n";
-
     @Bean
     public DashScopeChatModel dashScopeChatModel() {
+        // 不传 enableThinking：供意图路由/槽位抽取等结构化输出调用与标题生成使用，
+        // 避免思考模式拖慢分类延迟或干扰结构化输出
+        return buildChatModel(null);
+    }
+
+    /**
+     * 对话 Agent 专用思考模型：开启 DashScope enable_thinking 后流内携带 ThinkingBlock 事件，
+     * 供 SSE 下发 thinking 事件与前端 DeepSeek 式思考块展示。仅 {@code profileReActAgent}/
+     * {@code metaQaAgent} 使用，与结构化输出调用隔离。
+     */
+    @Bean
+    public DashScopeChatModel dashScopeThinkingModel() {
+        return buildChatModel(agentProperties.isEnableThinking());
+    }
+
+    /**
+     * 构建 DashScope 模型。API Key 优先取配置 {@code agent.api-key}，回退环境变量。
+     *
+     * @param enableThinking 思考模式开关；null 表示不传该参数（沿用模型默认）
+     */
+    private DashScopeChatModel buildChatModel(Boolean enableThinking) {
         String apiKey = resolveApiKey();
         if (StringUtils.isBlank(apiKey)) {
             log.warn("未配置 DASHSCOPE_API_KEY（agent.api-key 或环境变量），AI 助手在配置有效 Key 前无法调用模型");
@@ -123,6 +131,9 @@ public class AgentScopeConfig {
                                 .httpVersion(HttpVersion.HTTP_1_1)
                                 .build())
                         .build());
+        if (enableThinking != null) {
+            builder.enableThinking(enableThinking);
+        }
         if (StringUtils.isNotBlank(agentProperties.getBaseUrl())) {
             builder.baseUrl(agentProperties.getBaseUrl());
         }
@@ -142,12 +153,12 @@ public class AgentScopeConfig {
     }
 
     @Bean
-    public ReActAgent profileReActAgent(DashScopeChatModel dashScopeChatModel) {
+    public ReActAgent profileReActAgent(DashScopeChatModel dashScopeThinkingModel) {
         return ReActAgent.builder()
                 .name("profile-copilot")
                 .description("用户画像平台智能助手")
                 .sysPrompt(SYSTEM_PROMPT)
-                .model(dashScopeChatModel)
+                .model(dashScopeThinkingModel)
                 // 直接调用 @Bean 方法（@Configuration CGLIB 代理保证返回单例），避免多个 Toolkit Bean 按类型注入歧义
                 .toolkit(agentToolkit())
                 .maxIters(agentProperties.getMaxIters())
@@ -169,40 +180,13 @@ public class AgentScopeConfig {
      * 只读元数据问答专家 Agent（META_QUERY / FALLBACK 路由目标）。
      */
     @Bean
-    public ReActAgent metaQaAgent(DashScopeChatModel dashScopeChatModel) {
+    public ReActAgent metaQaAgent(DashScopeChatModel dashScopeThinkingModel) {
         return ReActAgent.builder()
                 .name("profile-meta-qa")
                 .description("用户画像平台元数据问答助手（只读）")
                 .sysPrompt(META_QA_PROMPT)
-                .model(dashScopeChatModel)
+                .model(dashScopeThinkingModel)
                 .toolkit(metaQaToolkit())
-                .maxIters(agentProperties.getMaxIters())
-                .build();
-    }
-
-    /**
-     * 人群圈选工具集（语义层只读 + 人群写工具，窄化到 GROUP_CREATE 所需）。
-     */
-    @Bean
-    public Toolkit groupToolkit() {
-        Toolkit toolkit = new Toolkit();
-        toolkit.registerTool(semanticTools);
-        toolkit.registerTool(groupTools);
-        log.info("Group 工具集注册完成，共 {} 个工具: {}", toolkit.getToolNames().size(), toolkit.getToolNames());
-        return toolkit;
-    }
-
-    /**
-     * 人群圈选专家 Agent（GROUP_CREATE 试点路由目标；槽位解析结果注入后走窄提示词 + 窄工具集）。
-     */
-    @Bean
-    public ReActAgent groupReActAgent(DashScopeChatModel dashScopeChatModel) {
-        return ReActAgent.builder()
-                .name("profile-group-copilot")
-                .description("用户画像平台人群圈选助手")
-                .sysPrompt(GROUP_CREATE_PROMPT)
-                .model(dashScopeChatModel)
-                .toolkit(groupToolkit())
                 .maxIters(agentProperties.getMaxIters())
                 .build();
     }

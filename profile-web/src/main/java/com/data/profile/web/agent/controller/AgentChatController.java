@@ -5,12 +5,15 @@ import com.data.profile.web.agent.core.ProfileAgentService;
 import com.data.profile.web.agent.dto.AgentChatTurn;
 import com.data.profile.web.agent.dto.ChatRequest;
 import com.data.profile.web.security.UserContext;
+import com.data.profile.web.agent.support.AgentErrorMapper;
+import com.data.profile.web.agent.support.AgentMonitorLog;
 import com.data.profile.web.security.UserContextHolder;
 import io.agentscope.core.event.AgentEndEvent;
 import io.agentscope.core.event.AgentEvent;
 import io.agentscope.core.event.CustomEvent;
 import io.agentscope.core.event.RequireUserConfirmEvent;
 import io.agentscope.core.event.TextBlockDeltaEvent;
+import io.agentscope.core.event.ThinkingBlockDeltaEvent;
 import io.agentscope.core.event.ToolCallStartEvent;
 import io.agentscope.core.event.ToolResultEndEvent;
 import io.agentscope.core.message.ToolUseBlock;
@@ -138,8 +141,12 @@ public class AgentChatController {
                     ? profileAgentService.beginRegenerateTurn(request.getSessionId(), userContext)
                     : profileAgentService.beginTurn(request.getSessionId(), message, userContext);
         } catch (Exception e) {
-            log.error("AI 助手开启轮次失败: sessionId={}", request == null ? null : request.getSessionId(), e);
-            sendError(emitter, StringUtils.defaultIfBlank(e.getMessage(), "开启对话失败"));
+            String ref = AgentErrorMapper.newRef();
+            log.error("AI 助手开启轮次失败: sessionId={}, ref={}, category={}",
+                    request == null ? null : request.getSessionId(), ref, AgentErrorMapper.category(e), e);
+            AgentMonitorLog.emit(AgentMonitorLog.STAGE_ERROR, request == null ? null : request.getSessionId(),
+                    "phase", "beginTurn", "ref", ref, "category", AgentErrorMapper.category(e));
+            sendError(emitter, AgentErrorMapper.toUserMessage(e, ref));
             emitter.complete();
             return emitter;
         }
@@ -167,10 +174,14 @@ public class AgentChatController {
                     .subscribe(
                             ev -> handleEvent(emitter, ev),
                             err -> {
-                                log.error("AI 助手对话流异常: sessionId={}", sessionId, err);
+                                String ref = AgentErrorMapper.newRef();
+                                log.error("AI 助手对话流异常: sessionId={}, ref={}, category={}",
+                                        sessionId, ref, AgentErrorMapper.category(err), err);
+                                AgentMonitorLog.emit(AgentMonitorLog.STAGE_ERROR, sessionId,
+                                        "phase", "stream", "ref", ref, "category", AgentErrorMapper.category(err));
                                 ping.cancel(false);
                                 if (completed.compareAndSet(false, true)) {
-                                    sendError(emitter, StringUtils.defaultIfBlank(err.getMessage(), "对话处理失败"));
+                                    sendError(emitter, AgentErrorMapper.toUserMessage(err, ref));
                                     emitter.complete();
                                 }
                             },
@@ -249,7 +260,13 @@ public class AgentChatController {
 
     private void handleEvent(SseEmitter emitter, AgentEvent ev) {
         try {
-            if (ev instanceof TextBlockDeltaEvent) {
+            if (ev instanceof ThinkingBlockDeltaEvent) {
+                // 思考过程增量：前端渲染为 DeepSeek 式可折叠思考块（流式展开、完成折叠）
+                String delta = ((ThinkingBlockDeltaEvent) ev).getDelta();
+                if (StringUtils.isNotEmpty(delta)) {
+                    send(emitter, event("thinking").put("content", delta).build());
+                }
+            } else if (ev instanceof TextBlockDeltaEvent) {
                 String delta = ((TextBlockDeltaEvent) ev).getDelta();
                 if (StringUtils.isNotEmpty(delta)) {
                     send(emitter, event("delta").put("content", delta).build());

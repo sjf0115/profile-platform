@@ -32,7 +32,7 @@ AI 助手的目标，就是让用户**用一句自然语言**驱动上述链路�
 
 - 不做任意深度的嵌套圈选条件（受平台固定 5 层规则模型限制，当前仅支持"顶层 AND + 单层分组"两层）。
 - `segments`（叠加已有人群二次圈选）当前版本**仅在计划里展示，执行时不合并**。
-- 除 GROUP_CREATE 外的写意图（LABEL_CREATE / GROUP_EXECUTE / GROUP_ANALYZE / GROUP_EXPORT）当前仍走**通用 ReAct + 工具确认**，尚未接入槽位流水线与计划审批（见 §6 Roadmap）。
+- `COMPOSITE`（多步复合写任务）暂无独立规划器分解，仍走**通用 ReAct + 工具确认**；其余 5 个写意图（GROUP_CREATE / LABEL_CREATE / GROUP_EXECUTE / GROUP_ANALYZE / GROUP_EXPORT）已全部接入槽位流水线与计划审批（见 §6 Roadmap）。
 
 ### 1.3 三条贯穿全局的设计原则
 
@@ -73,6 +73,69 @@ AI 助手的目标，就是让用户**用一句自然语言**驱动上述链路�
 
 `fromCode(String)` 是宽松解析：忽略大小写与首尾空白，**无法识别时回退 `FALLBACK` 而非抛异常或返回 null**——这是"路由链路绝不因模型吐错枚举名而中断"原则的第一道防线。
 
+#### 2.1.1 每个意图怎么做：三条实现路径
+
+8 类意图并非各写一套逻辑，而是按「读写属性 + 结构化程度」收敛到**三条实现路径**。理解这三条路径，就理解了"每个意图是如何做的"：
+
+| 路径 | 覆盖意图 | 落地方式 | 使用 Agent / 工具集 | 是否槽位 Schema |
+|------|---------|---------|--------------------|:--------------:|
+| **A. 只读 ReAct** | `META_QUERY`、`FALLBACK` | 单专家 ReAct 自由问答 | `metaQaAgent` + `metaQaToolkit`（仅语义只读工具） | ❌ |
+| **B. 全工具 ReAct** | `COMPOSITE` | 单专家 ReAct，模型自主「先查语义层→再构造参数→写操作前复述确认」 | `profileReActAgent` + `agentToolkit`（语义/标签/人群/分析/投递 5 类全工具） | ❌ |
+| **C. 槽位流水线 + 计划审批** | `GROUP_CREATE`、`GROUP_EXECUTE`、`GROUP_ANALYZE`、`GROUP_EXPORT`、`LABEL_CREATE`（**全部 5 个写意图**） | 确定性四段流水线：SlotExtract（LLM 结构化抽取）→ SlotResolve（Java 名称→ID/算子归一/类型校验）→ 缺槽歧义批量澄清 → 生成 ExecutionPlan 下发 `plan_preview`，用户一次审批后由 `DeterministicExecutor` 落库（**LLM 退出写路径**） | 不走 ReAct；抽取阶段借用 base 模型做结构化输出 | ✅ 每意图一份 `{intent小写}.slots.json`（共 5 份） |
+
+路由分发口径见 [routeAndStream](file:///Users/smartsi/学习/Code/profile-platform/profile-web/src/main/java/com/data/profile/web/agent/core/ProfileAgentService.java#L302-L318)：`switch` 显式处理 `META_QUERY`/`FALLBACK`（→路径 A）与**五个写意图**（→路径 C，统一进入 `writeIntentSlotFlow`），**其余（`COMPOSITE`）落 `default`→路径 B**。
+
+逐意图详解：
+
+| 意图 | 触发语料示例 | 路径 | 关键实现要点 |
+|------|------------|:---:|-------------|
+| `LABEL_CREATE` | 「基于消费金额建一个高价值用户标签」 | **C** | 槽位流水线：label_name/entity/dataset/dataset_field_name 四要素，字段按数据集字段清单确定性校验，详见 §2.1.2 |
+| `GROUP_CREATE` | 「圈出最近30天消费≥1000的深圳用户」 | **C** | 首个跑通的确定性槽位流水线（含 dry-run 预估），详见 §2.1.2 与 §3.5–3.8 |
+| `GROUP_EXECUTE` | 「执行/重跑这个人群，看下任务状态」 | **C** | 槽位流水线：仅 group 单槽；审批后 `executeByRelatedId(groupId, MANUAL)`；受 Guardrails 写配额限流 |
+| `GROUP_ANALYZE` | 「分析这个人群的标签分布并保存」 | **C** | 槽位流水线：group + labels（可分析标签）+ compare_groups（可选）；审批后 `saveAnalysis`；只看分布不落库的只读诉求由意图分类分流到 A/B |
+| `GROUP_EXPORT` | 「把人群投递到 Kafka/MinIO」 | **C** | 槽位流水线：group/datasource/table_name/target_column + execute_now；审批后 `create`（execute_now=true 续调触发）；投递为敏感写，计划带警告 |
+| `META_QUERY` | 「有哪些实体/标签？contains 算子什么意思？」 | A | 只读 ReAct，仅语义工具，绝无写能力 |
+| `COMPOSITE` | 「先建标签再圈人群再投递」 | B | **当前现状**：暂无独立规划器分解，直接落 `default` 由全工具 ReAct 串行处理（枚举注释所述"监督者规划分解"为后续演进目标，见 §6） |
+| `FALLBACK` | 闲聊 / 超纲请求 | A | 与 `META_QUERY` 同走只读 ReAct，礼貌兜底 |
+
+> ✅ **槽位设计已覆盖全部写意图**：`agent/slot-schema/` 目录下现有 **5 份 Schema 文件**（group_create / group_execute / group_analyze / group_export / label_create），5 个写意图全部走确定性槽位流水线 + 计划审批；路径 B 仅剩 `COMPOSITE`（需监督者规划分解，见 §6）。Phase 1 先把"结构化程度最高、最易臆造 ID、错误代价最大"的圈选场景做成样板，Phase 2 已验证并推广到其余 4 个写意图。
+
+#### 2.1.2 写意图槽位设计详解（GROUP_CREATE 为主，其余四意图同模式）
+
+路径 C 的"单一事实源"是 [group_create.slots.json](file:///Users/smartsi/学习/Code/profile-platform/profile-web/src/main/resources/agent/slot-schema/group_create.slots.json)（draft-07），它**同时充当 LLM structured-output 约束与服务端入参校验**。核心认知写在 Schema 的 description 里：**准确率是"输出空间设计"问题——圈选规则本质是一棵 WHERE 式过滤 AST**。
+
+**（1）槽位清单**（顶层 `properties`）：
+
+| 槽位 | 类型 | 是否核心 | enum 运行时来源 | 说明 |
+|------|------|:-------:|----------------|------|
+| `entity` | enum | ✅ | 权限内实体标识，上限 20 | 圈选主体（user/device/member…），决定标签命名空间 |
+| `condition_filter` | `condition_node[]` | ✅ | — | 过滤树，顶层数组元素间隐式 **AND** |
+| `segments` | enum[] | ❌ | 权限内已有人群，上限 20 | 二次圈选，与 condition_filter 按 AND 合并 |
+| `group_name` | string\|null | ❌ | — | 缺省时系统按条件自动生成 |
+| `group_desc` | string\|null | ❌ | — | 圈选原因，用于 PlanPreview 展示 |
+| `clarification_needed` | string | ❌（逃逸） | — | 信息不足时填写；**一旦填写，翻译为规则前必须剥离，且不得同时给臆测的 condition_filter** |
+
+**（2）条件树三定义**（`definitions`，递归 AST）：`condition_leaf`（单标签条件：`label`+`operator` 必填，非判空算子须给 `values`）、`condition_group`（`and`/`or` 分组）、`condition_node`（`anyOf` 叶子或分组二选一）。
+
+**（3）三处精妙设计**（准确率的关键）：
+
+1. **enum 是运行时占位**：Schema 文件里 enum 写的是 `["<可圈选实体，按权限注入>"]` 之类占位串，由 [injectEnums](file:///Users/smartsi/学习/Code/profile-platform/profile-web/src/main/java/com/data/profile/web/agent/router/SlotExtractor.java#L97-L137) 在运行时替换为真实候选，灌入 4 个位置——`entity`（权限内实体，≤20）、`segments`（已有人群，≤20）、`condition_leaf.label`（把整句用户消息当关键词做相关性召回 Top-30）、`condition_leaf.operator`（**全 12 算子全集**，因抽取期还不知道每个标签的数据类型，留待 SlotResolver 按类型二次校验）。**事前约束让模型只能选合法值**，从源头杜绝臆造 ID。
+2. **`clarification_needed` 逃逸 + `anyOf` 双路径**：核心槽 `entity`/`condition_filter` **绝不放进顶层 `required`**，而是用顶层 `anyOf` 定义两条合法路径——「正常路径（`required:[entity, condition_filter]`）」或「澄清路径（`required:[clarification_needed]`）」。**为什么？** 若把核心槽设为 required，模型在信息不足时会被迫臆造一个值来满足 Schema；留出逃逸口，模型就能诚实说"我信息不够"。
+3. **两层嵌套限制**：Schema 支持递归，但 SlotResolver 在解析期判「同组不能同时含 and 与 or」「不支持超过两层嵌套」为 INVALID。因为平台规则模型是**固定 5 层**，`buildNestedRule` 只能无损映射"顶层 AND + 单层分组"，第三层会破坏映射——所以提前拦截并引导用户简化，而非等落库才失败。
+
+抽取（SlotExtract）与解析（SlotResolve）的逐段实现、SemanticCatalog 名称→ID 三级降级匹配、算子别名归一、批量澄清聚合等，详见 **§3.5–§3.8**。
+
+**（4）其余四个写意图的槽位设计**（Phase 2 推广，均沿用「enum 运行时占位 + `clarification_needed` 逃逸 + `anyOf` 双路径 + 核心槽不进顶层 required」同一套模式）：
+
+| 意图 | 核心槽（加粗为 enum 注入） | 可选槽 | 审批后确定性执行动作 |
+|------|--------------------------|--------|---------------------|
+| `GROUP_EXECUTE` | **group**（人群单选） | — | `taskExecutionService.executeByRelatedId(groupId, MANUAL)` |
+| `GROUP_ANALYZE` | **group**、**labels**（可分析标签数组，在人群所属实体命名空间内解析） | **compare_groups**、analysis_name/desc（缺省自动生成并回写） | `groupAnalysisService.saveAnalysis(...)` |
+| `GROUP_EXPORT` | **group**、**datasource**、table_name、target_column（自由文本必填） | export_name（缺省自动生成并回写）、export_desc、execute_now（默认 false） | `exportService.create(...)`；execute_now=true 续调 `executeByRelatedId(exportId, MANUAL)`，触发失败则计划整体标 failed 并附「任务已创建但触发失败」 |
+| `LABEL_CREATE` | label_name、**entity**、**dataset**（跨实体候选 ≤20）、dataset_field_name（自由文本，resolve 期按数据集字段清单校验，不匹配→澄清附「字段+类型」候选） | label_data_type、label_desc | 组装 LabelRequest → `labelService.create(label, datasetId, fieldName)`（固定属性对齐 `LabelTools.createLabel`） |
+
+两处关键取舍：① 自由文本槽（表名/列名/字段名）没有候选源，靠 resolver 按真实数据做确定性校验（如 LABEL_CREATE 的字段名按 `getAvailableTables` 返回的 fields 大小写不敏感匹配）；② LABEL_CREATE 的 `label_data_type` 以绑定字段真实类型启发式推断为准（含 int/decimal/double/float/numeric→数值型，date/time→时间型，其余→文本型），模型给值仅在无法推断时兜底；重名在 resolve 期按在线标签池 best-effort 拦截，权威校验由 `LabelService.create` 执行期兜底。
+
 ### 2.2 分层架构总览
 
 整个 Agent 子系统按职责分为 7 层，自顶向下：
@@ -100,11 +163,11 @@ AI 助手的目标，就是让用户**用一句自然语言**驱动上述链路�
 └─────────────────────────────────────────────────────────────┘
 ```
 
-### 2.3 三个 ReActAgent Bean 与工具集装配
+### 2.3 两个 ReActAgent Bean 与工具集装配
 
-[AgentScopeConfig](file:///Users/smartsi/学习/Code/profile-platform/profile-web/src/main/java/com/data/profile/web/agent/config/AgentScopeConfig.java) 基于 **AgentScope 2.0.5** 装配了模型、工具集与 Agent。它定义了 3 段系统提示词常量与 3 个 `ReActAgent` Bean：
+[AgentScopeConfig](file:///Users/smartsi/学习/Code/profile-platform/profile-web/src/main/java/com/data/profile/web/agent/config/AgentScopeConfig.java) 基于 **AgentScope 2.0.5** 装配了模型、工具集与 Agent。它定义了 2 段系统提示词常量与 2 个 `ReActAgent` Bean：
 
-**（1）模型 Bean `dashScopeChatModel`** —— 使用通义千问（Qwen），API Key 优先取配置 `agent.api-key`，回退环境变量 `DASHSCOPE_API_KEY`。这里有一段**SSE 长连接加固**至关重要：
+**（1）模型 Bean：base / thinking 双 Bean 隔离** —— 使用通义千问（Qwen），API Key 优先取配置 `agent.api-key`，回退环境变量 `DASHSCOPE_API_KEY`。注意这里有**两个模型 Bean**：`dashScopeChatModel`（base，不开思考，供意图路由/槽位抽取等结构化输出调用与标题生成使用）与 `dashScopeThinkingModel`（按 `agent.enable-thinking` 显式传 `enableThinking`，仅供 `profileReActAgent` / `metaQaAgent` 两个对话 Agent 注入）。**为什么要拆两个 Bean？** DashScope 的思考开关只能在模型级设置（`GenerateOptions` 只有 `thinkingBudget`、没有按调用开关），而模型 Bean 又被 Router/SlotExtractor 共享——全局开思考会拖慢分类并可能干扰结构化输出，所以用独立 thinking Bean 把影响面收敛到对话链路。base Bean 有一段**SSE 长连接加固**至关重要（thinking Bean 通过共用的 `buildChatModel` 继承同样的加固）：
 
 ```java
 .httpTransport(JdkHttpTransport.builder()
@@ -120,15 +183,14 @@ AI 助手的目标，就是让用户**用一句自然语言**驱动上述链路�
 
 **为什么强制 HTTP/1.1？** JDK HttpClient 在 HTTP/2 下跑长流时，容易因连接被 shutdown（GOAWAY / 空闲断连）导致流中断报 `Operation timed out`（堆栈里能看到 `Http2Connection.shutdown`）。同时把读/流空闲超时从默认 5 分钟放宽到 10 分钟，容忍"思考型模型"的长静默期。偶发断流仍由 AgentScope 内置重试兜底（默认最多 3 次、退避 2s→30s）。这个坑的完整复盘见 §5.1。
 
-**（2）三个 Agent Bean：**
+**（2）两个 Agent Bean：**
 
 | Bean | 名称 | 提示词 | 工具集 | 编排层是否引用 |
 |------|------|--------|--------|:-------------:|
 | `profileReActAgent` | profile-copilot | `SYSTEM_PROMPT`（全能力） | `agentToolkit`（5 类全工具） | ✅ 是 |
 | `metaQaAgent` | profile-meta-qa | `META_QA_PROMPT`（只读） | `metaQaToolkit`（仅 `semanticTools`） | ✅ 是 |
-| `groupReActAgent` | profile-group-copilot | `GROUP_CREATE_PROMPT` | `groupToolkit`（semantic + group） | ❌ **否** |
 
-> ⚠️ **如实说明一处架构现状**：`groupReActAgent` 与 `groupToolkit` 虽然被定义为 Spring Bean，但**编排层 [ProfileAgentService](file:///Users/smartsi/学习/Code/profile-platform/profile-web/src/main/java/com/data/profile/web/agent/core/ProfileAgentService.java) 只注入了 `profileReActAgent` 和 `metaQaAgent` 两个 Agent**，并未引用 `groupReActAgent`。这是 Phase 1→Phase 2 演进的残留：Phase 1 设想 GROUP_CREATE 走"窄提示词 + 窄工具集的专家 ReAct"，但 Phase 2 最终改用了更可靠的"确定性槽位流水线 + 计划审批"，于是 `groupReActAgent` 成了一个**未被引用的 Bean**（`GROUP_CREATE_PROMPT` 中"系统已注入真实 ID"的描述也停留在旧设想）。它不影响运行，但属于可清理的技术债，详见 §6。
+> ✅ **死 Bean 已清理（Phase 2）**：早期版本还定义过第三个 Bean `groupReActAgent`（profile-group-copilot，`GROUP_CREATE_PROMPT` + `groupToolkit`）——那是 Phase 1 设想的「窄提示词 + 窄工具集专家 ReAct」方案，被更可靠的「确定性槽位流水线 + 计划审批」取代后成为无注入点的死 Bean，已于 Phase 2 连同 `groupToolkit()`、`GROUP_CREATE_PROMPT` 一并删除（YAGNI + Git 可找回 + 避免多 Toolkit Bean 按类型注入歧义；兜底语义由 `profileReActAgent` 统一承担）。
 
 工具通过 `Toolkit.registerTool(Object)` 反射注册其 `@Tool` 方法。`agentToolkit` 注册了全部 5 类工具，日志会打印实际注册的工具名与数量。
 
@@ -233,7 +295,10 @@ Disposable disposable = flux
 
 这里用了一个 `AtomicBoolean completed` 做 CAS，保证 `done`/`error` 事件**只发一次**（防止 onComplete 与 onError 竞态重复下发）。`emitter.onCompletion/onTimeout/onError` 三个回调里都取消心跳并 `disposable.dispose()`，防止连接泄漏。
 
+**错误 sanitization（信任边界）**：订阅 `err` 回调与 `beginTurn` 异常 catch 里，**绝不把 `err.getMessage()` 原样下发**——模型厂商的原始报错（HTTP 状态 dump、SSE event 流、`request_id`、帮助链接）属于内部信息。统一经 [AgentErrorMapper](file:///Users/smartsi/学习/Code/profile-platform/profile-web/src/main/java/com/data/profile/web/agent/support/AgentErrorMapper.java) 处理：沿 cause 链聚合关键词归类（限流/认证/参数/内容安全/超时/网络/服务端）→ 映射为可行动的友好文案并附 8 位反馈码；服务端 `log.error` 同值记录反馈码 + 分类 + 完整堆栈。业务友好文案（如「当前会话正在回复中」）则原样透传。前端另有 `sanitizeError` 兜底过滤技术特征（见 §4.3）。完整复盘见 §5.7。
+
 **事件规范化 `handleEvent`**：把 AgentScope 的事件类型翻译成前端约定的单行 JSON：
+- `ThinkingBlockDeltaEvent` → `{"type":"thinking","content":...}`（思考增量，仅 thinking 模型 Bean 开启时产生；Start/End 事件不下发，前端自行闭合计时相位）
 - `TextBlockDeltaEvent` → `{"type":"delta","content":...}`
 - `ToolCallStartEvent` → `{"type":"tool","name":...}`
 - `ToolResultEndEvent` → `{"type":"tool_result","name":...,"state":...}`
@@ -379,24 +444,28 @@ switch (type) {
     case FALLBACK:
         return metaQaAgent.streamEvents(snapshot, runtimeContext);   // 只读专家
     case GROUP_CREATE:
-        return groupCreateSlotFlow(...);                              // 槽位流水线
+    case GROUP_EXECUTE:
+    case GROUP_ANALYZE:
+    case GROUP_EXPORT:
+    case LABEL_CREATE:
+        return writeIntentSlotFlow(type, ...);                        // 槽位流水线（五写意图通用）
     default:
-        return profileReActAgent.streamEvents(snapshot, runtimeContext);  // 全工具主 Agent
+        return profileReActAgent.streamEvents(snapshot, runtimeContext);  // 全工具主 Agent（COMPOSITE 兜底）
 }
 ```
 
-三重安全回退：路由未开启（`!routerLiveEnabled`）、空消息、分类异常，都回退到主 ReAct，保证对话不中断。
+三重安全回退：路由未开启（`!routerLiveEnabled`）、空消息、分类异常，都回退到主 ReAct，保证对话不中断；槽位流水线内部异常（抽取/解析/计划生成）同样回退主 ReAct。
 
-### 3.5 GROUP_CREATE 槽位流水线（上）：SlotExtract + enum 运行时注入
+### 3.5 槽位流水线（上）：SlotExtract + enum 运行时注入
 
-这是整个系统**准确率的核心**。[SlotExtractor.extractGroupCreate](file:///Users/smartsi/学习/Code/profile-platform/profile-web/src/main/java/com/data/profile/web/agent/router/SlotExtractor.java#L70-L92) 的流程：
+这是整个系统**准确率的核心**。[SlotExtractor.extract](file:///Users/smartsi/学习/Code/profile-platform/profile-web/src/main/java/com/data/profile/web/agent/router/SlotExtractor.java)（统一入口，按意图参数化）的流程：
 
 ```java
-SlotSchema schema = SlotSchema.load(IntentType.GROUP_CREATE);   // 加载 draft-07 schema
-ObjectNode schemaWithEnums = injectEnums(schema.getSchemaNode(), userMessage, ctx);  // 灌候选
-String prompt = buildPrompt(schemaWithEnums, userMessage);
-String raw = callModel(prompt);                                  // temp=0.0, maxTokens=1000
-JsonNode slots = parseJsonObject(raw);
+SlotSchema schema = SlotSchema.load(intent);            // 按 {intent小写}.slots.json 加载 draft-07 schema
+ObjectNode schemaWithEnums = injectEnums(intent, schema.getSchemaNode(), userMessage, ctx);  // 按意图灌候选
+String prompt = buildPrompt(intent, schemaWithEnums, userMessage);   // 角色句按意图生成
+String raw = callModel(prompt);                          // temp=0.0, maxTokens=1000
+JsonNode slots = parseJsonObject(sessionId, raw);        // 含畸形 JSON 括号修复（见 §5.8）
 ```
 
 **Slot Schema 是"单一事实源"**：[group_create.slots.json](file:///Users/smartsi/学习/Code/profile-platform/profile-web/src/main/resources/agent/slot-schema/group_create.slots.json) 同时作为"LLM structured-output 约束"与"服务端入参校验"。它的核心认知写在 description 里：**圈选规则本质是一棵 WHERE 式过滤 AST**（`condition_filter` 递归树）。Schema 用 `definitions` 定义了 `condition_leaf`（单标签条件）/ `condition_group`（and/or 分组）/ `condition_node`（二选一），顶层 `condition_filter` 是 `condition_node` 数组（元素间隐式 AND）。
@@ -406,7 +475,7 @@ Schema 里最精妙的设计有两处：
 1. **enum 是运行时占位**：schema 文件里 enum 写的是 `["<可圈选实体，按权限注入>"]` 这样的占位字符串，由 `injectEnums` 在运行时替换为真实候选。
 2. **`clarification_needed` 逃逸字段 + `anyOf` 双路径**：核心槽（entity/condition_filter）**绝不放进顶层 required**，而是用 `anyOf` 定义两条合法路径——"正常路径（给 entity + condition_filter）"或"澄清路径（只给 clarification_needed）"。**为什么？** 如果把核心槽设为 required，模型在信息不足时会被迫臆造一个值来满足 schema；留出 `clarification_needed` 逃逸口，模型就能诚实地说"我信息不够"。
 
-**enum 注入 `injectEnums`** 按权限 + 相关性召回候选，灌入 4 个位置：
+**enum 注入 `injectEnums`** 按意图分支、按权限 + 相关性召回候选。GROUP_CREATE 灌入 4 个位置：
 
 ```java
 setEnum(root, "/properties/entity", entityNames);                          // 实体（上限 20）
@@ -417,9 +486,11 @@ setEnum(root, "/definitions/condition_leaf/properties/operator", ALL_OPERATORS);
 
 标签候选用 `semanticCatalog.recallLabels(userMessage, 30, ctx)`——**把整句用户消息当关键词**做相关性召回（完全相等 > 前缀 > 包含），取 Top-30。算子这里注入**全集**（抽取期还不知道每个标签的数据类型），由后续 SlotResolver 按类型二次校验。
 
-`buildPrompt` 里用 4 条硬性约束框住模型：只能从 enum 选、enum 为空就用 `clarification_needed`、每叶子必须给 label+operator、数值用规范十进制（禁止"1千""+42"）。`callModel` 用 `temperature(0.0)` 保证稳定。**任何异常返回 null**，调用方据此降级。
+其余四意图的注入分支（复用同一套 `setEnum` JSON Pointer 机制与上限常量）：`GROUP_EXECUTE` 灌 group（人群 ≤20）；`GROUP_ANALYZE` 灌 group/compare_groups.items（共用人群候选）与 labels.items（跨实体召回可分析标签 Top-30）；`GROUP_EXPORT` 灌 group 与 datasource（数据源 ≤20）；`LABEL_CREATE` 灌 entity（≤20）与 dataset（抽取期 entity 未知，跨实体召回数据集 ≤20，带资源安全阀）。
 
-### 3.6 GROUP_CREATE 槽位流水线（中）：SemanticCatalog 语义目录
+`buildPrompt` 的角色句按意图生成：GROUP_CREATE 保持 Phase 1 验证过的专属话术（4 条硬性约束：只能从 enum 选、enum 为空就用 `clarification_needed`、每叶子必须给 label+operator、数值用规范十进制）；其余四意图共用通用约束（enum 只能选合法值、自由文本槽只能取用户明确表述绝不猜测、可选槽未提及直接省略）+ 各自专属规则（如 GROUP_EXPORT 的 execute_now 仅在用户明确表达「立即投递/马上执行」时为 true）。`callModel` 用 `temperature(0.0)` 保证稳定。**任何异常返回 null**，调用方据此降级；监控埋点（`AGENT_MONITOR` 的 slot_extract 阶段）已补 `intent` 字段，可按意图聚合成功率/畸形率。
+
+### 3.6 槽位流水线（中）：SemanticCatalog 语义目录
 
 [SemanticCatalog](file:///Users/smartsi/学习/Code/profile-platform/profile-web/src/main/java/com/data/profile/web/agent/router/SemanticCatalog.java) 是"enum 注入候选源"与"名称→ID 解析源"的**统一收敛点**。它的所有查询都在 `AgentUserContextSupport.runAs` 内执行，**复用平台 Service 的权限与归属语义**，与 `SemanticTools` 只读工具层同源——保证"注入候选"与"解析校验"口径一致（不会出现"注入了一个用户无权访问的标签"）。
 
@@ -459,9 +530,9 @@ putAliases(m, "is_null", "为空", "空", "null", "isnull", "没填", "未填写
 
 归一时先 `trim().toLowerCase().replaceAll("\\s+", "")`，命中标准算子直接返回，否则查别名表，**无法识别返回 null**（调用方判 INVALID）。这意味着用户说"消费金额不低于1000"，"不低于"能被正确归一为 `gte`。
 
-### 3.7 GROUP_CREATE 槽位流水线（下）：SlotResolve 确定性解析 + 批量澄清
+### 3.7 槽位流水线（下）：SlotResolve 确定性解析 + 批量澄清
 
-[SlotResolver.resolveGroupCreate](file:///Users/smartsi/学习/Code/profile-platform/profile-web/src/main/java/com/data/profile/web/agent/router/SlotResolver.java#L61-L147) 把"自然值"解析为"可落库结构"。它的类注释写明了铁律：**本类绝不调用 LLM、绝不抛异常中断对话，任何不确定都转化为结构化澄清。**
+[SlotResolver.resolve](file:///Users/smartsi/学习/Code/profile-platform/profile-web/src/main/java/com/data/profile/web/agent/router/SlotResolver.java)（统一入口，按意图分发；GROUP_CREATE 委托 `resolveGroupCreate`）把"自然值"解析为"可落库结构"。它的类注释写明了铁律：**本类绝不调用 LLM、绝不抛异常中断对话，任何不确定都转化为结构化澄清。**
 
 解析顺序有依赖关系：
 
@@ -532,17 +603,24 @@ boolean needClarify = rc.needClarify() || entityIdentifierId == null || rc.tree.
 
 即：有任何澄清项、或实体没解析出来、或条件树为空，都需要澄清。
 
+**其余四个写意图的解析分支**（`resolveGroupExecute` / `resolveGroupAnalyze` / `resolveGroupExport` / `resolveLabelCreate`）复用同一套 `ResolveCtx` 批量澄清机制，但只做「名称→ID / 校验 / 批量澄清」，不涉及条件树。公共子逻辑被抽为三块：`clarifyEscape`（模型填了 `clarification_needed` 即短路返回澄清；`rawSlots=null` 时也走引导话术；未命中返回 null 由各分支继续具体解析）、`resolveGroupSlot`（单人群槽解析，复用 `matchGroup` 的 0/1/多 语义）、`resolveGroupArray`（人群数组槽批量解析，如 compare_groups）。各分支要点：
+
+- **GROUP_EXECUTE**：仅 group 单槽，最简分支，产出 `group_id/group_name`。
+- **GROUP_ANALYZE**：group + labels（必填非空，在人群所属实体命名空间内经 `matchAnalyzableLabel` 解析）+ compare_groups（可选），产出 `label_ids/label_names/compare_group_ids`；analysis_name/desc 原样透传（缺省自动生成发生在计划构建期，见 §3.9）。
+- **GROUP_EXPORT**：group + datasource（`matchDatasource`）+ 自由文本 table_name/target_column（仅做非空校验，无候选源）+ execute_now 布尔归一。
+- **LABEL_CREATE**：entity + dataset（`matchDataset` 命中时携带字段清单）→ `dataset_field_name` 按数据集真实 fields 大小写不敏感匹配，不匹配→澄清并附「字段名（类型）」候选；`label_data_type` 以字段真实类型启发式推断为准（`inferDataType`：含 date/time→3，含 int/decimal/double/float/numeric/number→2，其余→1），模型给值仅在无法推断时兜底；label_name 重名在 resolve 期按在线标签池 best-effort 拦截，权威校验由 `LabelService.create` 执行期兜底。
+
 ### 3.8 澄清与计划预览的下发
 
-回到 ProfileAgentService 的 `groupCreateSlotFlow`：
+回到 ProfileAgentService 的 `writeIntentSlotFlow`（五写意图通用，`type` 由路由 switch 透传）：
 
 ```java
-rawSlots = slotExtractor.extractGroupCreate(userMessage, userContext);
-resolved = slotResolver.resolveGroupCreate(rawSlots, userContext);
+rawSlots = slotExtractor.extract(sessionId, type, userMessage, userContext);
+resolved = slotResolver.resolve(type, rawSlots, userContext);
 resolved.setConfidence(intent.getConfidence());   // 回填路由置信度
-recordSlotTrace(sessionId, userTurnNo, userId, resolved, rawSlots);  // 写 phase=slot 审计
+recordSlotTrace(sessionId, userTurnNo, userId, type, resolved, rawSlots);  // 写 phase=slot 审计
 if (resolved.isNeedClarify()) return clarifyFlux(resolved);          // 澄清短路
-return planPreviewFlux(sessionId, userTurnNo, userId, resolved, userContext);
+return planPreviewFlux(sessionId, userTurnNo, userId, type, resolved, userContext);
 ```
 
 **澄清短路 `clarifyFlux`**：发一个 `clarify` 的 `CustomEvent`（携带聚合问句文本 + 结构化候选）后立即完成流。`buildClarifyText` 把多条澄清聚合成"为了准确完成人群圈选，请补充以下信息：1. ... （可选：候选A、候选B 等）"的可读文本，候选超过 8 个用"等"截断。
@@ -552,12 +630,12 @@ return planPreviewFlux(sessionId, userTurnNo, userId, resolved, userContext);
 ```java
 String planId = UUID.randomUUID().toString();
 Map<String, Object> resolvedSlots = resolved.getResolvedSlots();
-ExecutionPlan plan = groupWorkflowAgent.buildPlan(planId, resolvedSlots, userContext);  // 含 dry-run
-String idempotencyKey = GroupWorkflowAgent.idempotencyKey(IntentType.GROUP_CREATE.name(), resolvedSlots, userId);
+ExecutionPlan plan = groupWorkflowAgent.buildPlan(planId, type, resolvedSlots, userContext);  // GROUP_CREATE 含 dry-run
+String idempotencyKey = GroupWorkflowAgent.idempotencyKey(type.name(), resolvedSlots, userId);
 
 agentTaskStateMapper.insert(AgentTaskState.builder()
         .planId(planId).sessionId(sessionId).turnNo(userTurnNo).userId(userId)
-        .intent(IntentType.GROUP_CREATE.name())
+        .intent(type.name())
         .idempotencyKey(idempotencyKey)
         .resolvedSlots(JSONUtils.toJsonString(resolvedSlots))   // ← 确定性执行依据
         .plan(JSONUtils.toJsonString(plan))
@@ -571,13 +649,15 @@ value.put("plan", plan);
 return Flux.<AgentEvent>just(new CustomEvent(PLAN_PREVIEW_EVENT, value));
 ```
 
-关键点：**解析槽位与计划同时落库**（`resolved_slots` 是后续确定性执行的唯一依据），状态置 `pending`，然后下发 `plan_preview` 事件。整个 GROUP_CREATE 的 SSE 流到这就结束了——**审批是独立的 REST 往返，不占用 SSE 流**。
+关键点：**解析槽位与计划同时落库**（`resolved_slots` 是后续确定性执行的唯一依据），状态置 `pending`，然后下发 `plan_preview` 事件。整个写意图的 SSE 流到这就结束了——**审批是独立的 REST 往返，不占用 SSE 流**。
 
 ### 3.9 工作流层：GroupWorkflowAgent 生成计划 + dry-run 预估
 
-[GroupWorkflowAgent.buildPlan](file:///Users/smartsi/学习/Code/profile-platform/profile-web/src/main/java/com/data/profile/web/agent/workflow/GroupWorkflowAgent.java#L62-L139) 是"写域 = 代码状态机/图 orchestrator"的落地：LLM 只在 SlotExtract 节点抽槽，本类在其后把确定性解析槽位组装为**人类可读的执行计划**，并做 dry-run 预估。
+[GroupWorkflowAgent.buildPlan](file:///Users/smartsi/学习/Code/profile-platform/profile-web/src/main/java/com/data/profile/web/agent/workflow/GroupWorkflowAgent.java)（签名含 `IntentType`，switch 五分支）是"写域 = 代码状态机/图 orchestrator"的落地：LLM 只在 SlotExtract 节点抽槽，本类在其后把确定性解析槽位组装为**人类可读的执行计划**。
 
-**dry-run 预估（只读，不落库）**：
+**五分支与 dry-run 的取舍**：仅 GROUP_CREATE（`buildGroupCreatePlan`）做 dry-run 预估，其余四意图（`buildGroupExecutePlan` / `buildGroupAnalyzePlan` / `buildGroupExportPlan` / `buildLabelCreatePlan`）没有可预估对象，`estimatedCount=null`、计划只做参数复述 + warning 提示。五分支产出同一 `ExecutionPlan` 结构，前端 `plan_preview` 渲染零改动。**自动命名回写同样泛化**：GROUP_ANALYZE 的 analysis_name、GROUP_EXPORT 的 export_name 缺省时自动生成（「人群名_分析/投递_时间戳」）并回写 `resolved_slots`，与 GROUP_CREATE 的 group_name 回写是同一一致性保障。
+
+GROUP_CREATE 分支的 **dry-run 预估（只读，不落库）**：
 
 ```java
 GroupRule rule = groupTools.buildNestedRule(conds);   // 规则树无损映射为平台 GroupRule
@@ -675,12 +755,18 @@ private static final String TRACE_ERROR = "error"; // 确定性执行真正失�
 
 ### 3.11 确定性执行器：DeterministicExecutor
 
-[DeterministicExecutor](file:///Users/smartsi/学习/Code/profile-platform/profile-web/src/main/java/com/data/profile/web/agent/exec/DeterministicExecutor.java) 是"LLM 退出写关键路径"的最终执行者——**本类不含任何 LLM 调用**。它按意图分支，目前只实现了 GROUP_CREATE：
+[DeterministicExecutor](file:///Users/smartsi/学习/Code/profile-platform/profile-web/src/main/java/com/data/profile/web/agent/exec/DeterministicExecutor.java) 是"LLM 退出写关键路径"的最终执行者——**本类不含任何 LLM 调用**。它按 `state.intent` 分支，五个写意图各有独立执行方法：
 
 ```java
 public PlanResultVO execute(AgentTaskState state, UserContext ctx) {
-    if (INTENT_GROUP_CREATE.equals(state.getIntent())) return executeGroupCreate(state, ctx);
-    return PlanResultVO...status(FAILED).message("暂不支持该意图的确定性执行：" + intent).build();
+    switch (intent) {
+        case INTENT_GROUP_CREATE:  return executeGroupCreate(state, ctx);
+        case INTENT_GROUP_EXECUTE: return executeGroupExecute(state, ctx);
+        case INTENT_GROUP_ANALYZE: return executeGroupAnalyze(state, ctx);
+        case INTENT_GROUP_EXPORT:  return executeGroupExport(state, ctx);
+        case INTENT_LABEL_CREATE:  return executeLabelCreate(state, ctx);
+        default: /* 暂不支持该意图的确定性执行 → failed */
+    }
 }
 ```
 
@@ -705,7 +791,14 @@ Group group = GroupConverter.request2do(request);
 int rows = AgentUserContextSupport.runAs(ctx, () -> groupService.create(group));  // runAs 内落库
 ```
 
-**全程在 `runAs` 内执行**，保证创建人归属与鉴权正确。**不抛异常**，失败以 `PlanResultVO.message` 返回（`fail` 工厂方法）。执行成功回填 `groupId`/`groupName`/`estimatedCount`。
+**全程在 `runAs` 内执行**，保证创建人归属与鉴权正确。**不抛异常**，失败以 `PlanResultVO.message` 返回（`fail` 工厂方法，intent 透传当前分支）。执行成功回填 `groupId`/`groupName`/`estimatedCount`。
+
+其余四个分支遵循同一契约——从 `resolved_slots` 取真实 ID，`runAs` 内**直调平台 Service**（不解析 Tool 返回字符串）：
+
+- **GROUP_EXECUTE**：`taskExecutionService.executeByRelatedId(groupId, MANUAL)`，回填 instanceId。
+- **GROUP_ANALYZE**：组装 `GroupAnalysis`（groupId + labelIdList + compareGroupIdList + 名称/描述）→ `groupAnalysisService.saveAnalysis`。
+- **GROUP_EXPORT**：组装 `ExportRequest`（exportType=1 群组投递、exportMode=1 数据源投递、schedulerType=1 手动，`exportConfig` 为 {group_id, datasource_id, table_name, target_column} 的 JSON，对齐前端 `export/create`）→ `exportService.create`；**execute_now 二段执行**——为 true 时续调 `executeByRelatedId(exportId, MANUAL)`，触发失败**不重试创建**（避免重复投递任务），计划整体标 failed 并附「投递任务已创建（exportId=…）但触发执行失败，可在投递管理页手动执行，勿重复创建」。
+- **LABEL_CREATE**：组装 `LabelRequest`（属性标签、数据集字段绑定，固定属性对齐 `LabelTools.createLabel`）→ `LabelConverter.request2do` → `labelService.create(label, datasetId, fieldName)`，重名等权威校验由 Service 执行期兜底。
 
 ### 3.12 规则树无损映射：buildNestedRule
 
@@ -787,6 +880,8 @@ public String checkWriteQuota(String userId, String intent) {
 
 **为什么评测端点必须加权限？** 它会逐条真实调用分类模型（26 条 = 26 次 LLM 调用），属高成本离线任务。若任意登录用户可反复触发，会造成 token 成本失控甚至 DoS。权限校验的灰度开关细节见 §5.5。
 
+**中间监控日志 [AgentMonitorLog](file:///Users/smartsi/学习/Code/profile-platform/profile-web/src/main/java/com/data/profile/web/agent/support/AgentMonitorLog.java)**：独立 logger 名 `AGENT_MONITOR`，每阶段输出一条**单行 JSON**（固定字段 `stage/ts/sessionId` + 阶段字段），覆盖六个埋点：`intent`（live/shadow 模式、意图、置信度、耗时）、`slot_extract`（ok/parse_failed/error、rawLen、耗时）、`slot_resolve`（complete/clarify、澄清数）、`plan`（planId、字段数）、`approve`（决策、终态）、`error`（反馈码 ref + 分类 category，与 §3.1 的 sanitization 同值，可反查完整堆栈）。与既有两层观测互补：`agent_trace` 表负责跨轮次结构化审计（供指标/回放），SSE 事件流 `collect()` 负责轮次内事件采集，本层负责**实时 grep/日志平台聚合**（不依赖 DB）。如需独立文件落盘，在日志配置中为 `AGENT_MONITOR` 加 appender（additivity=false）即可。**为什么不用 AgentScope Hook？**Hook 拦截的是 Agent 内部推理循环，而本系统所有中间事件已经通过 `streamEvents` 的 Flux 事件流暴露（`collect()` 即拦截点），再挂 Hook 会与事件流重复且耦合框架内部 API；意图/槽位等「路由层」中间态本就在 Agent 之外产生，显式埋点更直接可控。
+
 ---
 
 ## 四、前端交互：把流式事件渲染成对话
@@ -820,11 +915,12 @@ public String checkWriteQuota(String userId, String intent) {
 [applyEvent](file:///Users/smartsi/学习/Code/profile-platform/profile-ui/src/views/agent/index.vue#L676-L723) 是前端渲染的中枢，用一个 `switch (ev.type)` 把每类事件映射到对话气泡 `ChatMsg` 的状态变更：
 
 - `session`：回填 `sessionId`，记录 `userTurnNo`/`assistantTurnNo`（供「编辑重发」截断定位）；若是新会话首包，立即刷新左侧列表。
+- `thinking`：思考增量。首帧初始化 `bot.thinking = ''`、展开思考块（`thinkExpanded = true`）并记录计时相位起点，后续帧累加 `ev.content`。applyEvent 顶部统一调用 `closeThinkPhase(bot)`：**任何非 thinking 事件到达都视为思考相位结束**，把相位时长累加进 `thinkMs`（口径 = 各 ThinkingBlock Start→End 实际时长之和，不含工具执行耗时）。流式期间思考块展开显示「思考中…」，`onComplete` 时折叠并显示「已思考（用时 X 秒）」——即 DeepSeek 式交互。思考文本与用时随后端 trace 一起持久化（`{"tools":[...],"thinking":"...","thinkMs":n}`），历史回放时直接还原（默认折叠）。
 - `delta`：文本增量，`bot.content += ev.content`，实现打字机效果。
 - `tool` / `tool_result`：工具调用轨迹。`tool` 事件 push 一个 `state=running` 的步骤；`tool_result` 用 `[...bot.tools].reverse().find(...)` **从后往前**找到最近一个同名 running 步骤，置为 success/error。**为什么反向找？** 因为同名工具可能被多次调用，反向匹配保证结果对应到最近那次调用，而非最早那次。
 - `clarify`：渲染**澄清卡片**（`bot.clarify = ev.clarifications`）。用户点候选项时 `pickClarifyCandidate` 把候选名回填输入框（已有内容则追加），可继续补充再发送。
 - `plan_preview`：渲染**计划审批卡片**（`bot.plan = ev.plan`，`bot.planStatus = 'pending'`）。
-- `error`：置 `bot.error = true`，把错误信息拼到已有内容后。
+- `error`：置 `bot.error = true`，把**后端已 sanitization 的友好文案**（附反馈码）拼到已有内容后；前端 `sanitizeError` 再兜底——检测到 `event:`/`data:`/`HTTP_STATUS`/`request_id`/堆栈等技术特征时替换为通用文案，**原始报错永不渲染**（只存在于服务端日志）。
 - `done`：空处理（收尾在 `onComplete` 里做）。
 
 ### 4.4 计划审批的前端状态机
@@ -899,26 +995,41 @@ pending ──点击──▶ approving ──REST成功──▶ executed / rej
 
 **解法**：在 [GroupWorkflowAgent.buildPlan](file:///Users/smartsi/学习/Code/profile-platform/profile-web/src/main/java/com/data/profile/web/agent/workflow/GroupWorkflowAgent.java) 里把规整后的名称**回写 `resolvedSlots`**（`rs.put(...)`），让预览与落库**共享同一份 resolved_slots**。原则：**预览即契约**——用户批准的是他看到的那份数据，执行必须严格照此，不能二次加工。dry-run 预估失败也**不阻断**计划生成（预估只是参考，不该因预估服务抖动挡住正常圈选）。
 
+### 5.7 模型厂商原始报错直接暴露给用户
+
+**现象**：模型服务返回 400 时，对话气泡里直接渲染出一大段红色技术 dump：`HTTP request failed with status 400 | id:1 event:error :HTTP_STATUS/400 data:{"code":"InvalidParameter","message":"url error...","request_id":"..."}`——既吓到用户，又泄露内部实现（厂商、状态码、request_id、帮助链接）。
+
+**根因**：`AgentChatController` 订阅的 `err` 回调里 `sendError(emitter, StringUtils.defaultIfBlank(err.getMessage(), ...))` 把 AgentScope 包装的厂商异常 message **原样跨越信任边界**下发；前端 `case 'error'` 又原样拼进气泡 content。异常 message 是写给开发者看的，不是写给用户看的。
+
+**解法**：业界通行做法（OWASP 错误处理规范 / 云厂商错误码设计）是「**原始错误不出信任边界**」：新增 [AgentErrorMapper](file:///Users/smartsi/学习/Code/profile-platform/profile-web/src/main/java/com/data/profile/web/agent/support/AgentErrorMapper.java) 在边界处做 sanitization——① 业务友好文案（含中文且无技术标记）透传；② 技术错误沿 cause 链聚合关键词归类（429/限流、401/403/认证、400/参数、内容安全、timeout、HTTP/2/连接、5xx）映射为**可行动**友好文案（告知用户下一步做什么）；③ 附 8 位反馈码供用户报障，服务端 `log.error` 同值记录反馈码 + 分类 + 完整堆栈（correlation id 思路）。前端再加 `sanitizeError` 正则兜底（纵深防御）。**教训**：任何 `e.getMessage()` 直达 UI 的链路都是泄露点，错误文案必须「分类化、可行动、可追溯」三件套。
+
+### 5.8 模型吐出括号不匹配的畸形 JSON，日志只剩无上下文堆栈
+
+**现象**：日志突然出现一条 ERROR 级完整堆栈 `JsonParseException: Unexpected close marker ']': expected '}'`，源头是模型输出的槽位 JSON 括号不匹配（截断/多吐闭括号）；当轮降级澄清，但排查时只看到共享工具里一句无上下文的 `parse object exception!`，既不知道哪个会话、也看不到模型原始输出。
+
+**根因**：LLM 结构化输出不是可靠的 JSON 生成器——低温度下仍可能截断或多吐闭括号；而 [SlotExtractor.parseJsonObject](file:///Users/smartsi/学习/Code/profile-platform/profile-web/src/main/java/com/data/profile/web/agent/router/SlotExtractor.java) 原先只做 `indexOf('{')..lastIndexOf('}')` 的朴素截取，救不回括号错配；`JSONUtils.parseNode` 失败时打 ERROR 堆栈但不带 sessionId/raw，定位成本高。
+
+**解法**：① 新增 `repairBrackets`：逐字符扫描（识别字符串字面量与转义），缺失的闭括号自动补齐、根层孤立闭括号丢弃——实测截断、多 `]`、缺 `}` 三类常见畸形均可救回为合法 JSON，避免一次括号错配就丢掉整轮槽位（降级 ReAct 烧更多 token）；② 修复/失败时日志记录 before/after 与原始输出（截断 800 字符），均带 sessionId；③ `AGENT_MONITOR` 监控日志（见 §3.14）的 `slot_extract.status=parse_failed` 可直接聚合畸形输出占比。**教训**：LLM 结构化输出必须假设会畸形，「宽容解析 + 修复 + 可观测降级」比重试更省成本（重试多烧一轮 token 与时延，且大概率再次畸形）。
+
 ---
 
 ## 六、架构现状与 Roadmap
 
-### 6.1 现状：GROUP_CREATE 是唯一跑通完整链路的写意图
+### 6.1 现状：五个写意图全部跑通确定性槽位链路
 
 必须如实说明当前版本的成熟度分层：
 
-- **GROUP_CREATE（圈选人群）**：唯一走完「意图路由 → 槽位抽取 → 确定性解析 → 澄清 → 计划预览 → 审批 → 幂等执行 → 审计」全链路的写意图，可靠性最高。
+- **五个写意图（GROUP_CREATE / GROUP_EXECUTE / GROUP_ANALYZE / GROUP_EXPORT / LABEL_CREATE）**：全部走完「意图路由 → 槽位抽取 → 确定性解析 → 澄清 → 计划预览 → 审批 → 幂等执行 → 审计」全链路。其中 GROUP_CREATE 是 Phase 1 首个样板（唯一含 dry-run 预估），其余四意图为 Phase 2 按同一模式推广（各自一份 schema + 解析/计划/执行分支）。
 - **META_QUERY / FALLBACK**：走只读 `metaQaAgent`（仅语义工具），稳定。
-- **LABEL_CREATE / GROUP_EXECUTE / GROUP_ANALYZE / GROUP_EXPORT**：仍走通用 `profileReActAgent`（全工具 + 提示词约束「执行前复述确认」），**尚未接入槽位流水线与计划审批**，可靠性依赖模型自觉。
-- **`groupReActAgent` / `groupToolkit`**：Phase 1→2 演进残留的**未被引用 Bean**（见 §2.3 ⚠️），不影响运行但属技术债。
+- **COMPOSITE**：暂无独立规划器分解，仍落 `default` 走通用 `profileReActAgent`（全工具 + 提示词约束「执行前复述确认」），可靠性依赖模型自觉，是下一步演进方向。
+- **死 Bean 已清理**：Phase 1→2 残留的 `groupReActAgent` / `groupToolkit` 未被引用 Bean 已在 Phase 2 删除（见 §2.3 ✅）。
 
 ### 6.2 Roadmap
 
-1. **清理死 Bean**：移除 `groupReActAgent` 与 `groupToolkit`，或将其重新定位为 GROUP_CREATE 的兜底 ReAct。
-2. **推广槽位流水线**：把 LABEL_CREATE / GROUP_EXPORT 等写意图逐个迁移到「槽位 + 计划审批」，摆脱对提示词自觉的依赖。
-3. **segments 真正合并**：当前「叠加已有人群二次圈选」仅在计划展示、执行时不合并（见 §1.2），需补全执行侧的集合运算。
-4. **嵌套条件放开**：受平台固定 5 层规则模型限制，当前仅「顶层 AND + 单层分组」两层（见 §3 规则树映射），需在平台侧支持更深嵌套后同步放开。
-5. **评测集扩充与自动化**：当前 26 条 golden 语料偏少，且需手动触发；应扩充语料并接入 CI，作为提示词/模型变更的自动回归门。
+1. **COMPOSITE 监督者规划分解**：把复合写意图分解为多个槽位流水线计划的串联执行，摆脱对全工具 ReAct 提示词自觉的依赖（当前唯一仍走路径 B 的意图，见 §2.1.1）。
+2. **segments 真正合并**：当前「叠加已有人群二次圈选」仅在计划展示、执行时不合并（见 §1.2），需补全执行侧的集合运算。
+3. **嵌套条件放开**：受平台固定 5 层规则模型限制，当前仅「顶层 AND + 单层分组」两层（见 §3 规则树映射），需在平台侧支持更深嵌套后同步放开。
+4. **评测集扩充与自动化**：当前 26 条 golden 语料偏少，且需手动触发；应扩充语料（含 Phase 2 四个新写意图的槽位抽取/解析用例）并接入 CI，作为提示词/模型变更的自动回归门。
 
 ---
 
@@ -932,6 +1043,7 @@ Agent 行为由 [AgentProperties](file:///Users/smartsi/学习/Code/profile-plat
 | `agent.api-key` | 空 | DashScope API Key，缺省回退环境变量 `DASHSCOPE_API_KEY` | §2.3 |
 | `agent.model-name` | `qwen3.8-max-0902` | 模型名（兜底默认，实际以 yml / `DASHSCOPE_MODEL_NAME` 为准） | §2.3 |
 | `agent.stream` | `true` | 是否开启流式输出 | §3.1 |
+| `agent.enable-thinking` | `true` | 对话 Agent 思考模式（DashScope `enable_thinking`），仅作用于 thinking 模型 Bean；关闭后回退无思考的原有行为 | §2.3 / §4.3 |
 | `agent.max-iters` | `10` | ReAct 最大迭代轮次 | §2.3 |
 | `agent.router-live-enabled` | `true` | 路由是否 live 分发（false 时走 Phase 0 影子分类，不改行为） | §3.2 |
 | `agent.router-shadow-enabled` | `true` | 是否开启影子分类（仅 live 关闭时生效） | §3.2 |

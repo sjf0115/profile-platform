@@ -26,6 +26,25 @@ public class HistoryTurnVO {
     private Integer turnNo;
     /** 工具调用步骤（assistant 轮次） */
     private List<ToolStep> tools;
+    /** 模型思考过程全文（assistant 轮次；思考模式开启时落盘，回放渲染为可折叠思考块） */
+    private String thinking;
+    /** 思考累计耗时（毫秒）：本轮各 ThinkingBlock 实际时长之和，不含中间工具执行耗时 */
+    private Long thinkMs;
+
+    /**
+     * trace 列序列化包装对象（新数据统一对象格式）。
+     *
+     * <p>历史存量数据为裸 ToolStep JSON 数组，读取时按首字符 {@code [} 兼容解析。</p>
+     */
+    @Data
+    public static class TracePayload {
+        /** 工具调用步骤 */
+        private List<ToolStep> tools;
+        /** 模型思考过程全文 */
+        private String thinking;
+        /** 思考累计耗时（毫秒） */
+        private Long thinkMs;
+    }
 
     /**
      * 工具调用步骤。

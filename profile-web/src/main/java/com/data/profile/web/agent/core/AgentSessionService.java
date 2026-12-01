@@ -107,11 +107,22 @@ public class AgentSessionService {
     }
 
     /**
-     * 落盘助手回复（携带工具调用轨迹与状态）。
+     * 落盘助手回复（携带工具调用轨迹、思考过程与状态）。
+     *
+     * <p>trace 列新数据统一序列化为包装对象 {@code {tools, thinking, thinkMs}}；
+     * 历史存量的裸 ToolStep 数组由 {@link #getHistory} 按首字符兼容解析。</p>
      */
     public void saveAssistantTurn(String sessionId, String content, List<HistoryTurnVO.ToolStep> trace,
-                                  int turnNo, String status) {
-        String traceJson = (trace == null || trace.isEmpty()) ? null : JSONUtils.toJsonString(trace);
+                                  String thinking, Long thinkMs, int turnNo, String status) {
+        String traceJson = null;
+        boolean hasTools = trace != null && !trace.isEmpty();
+        if (hasTools || StringUtils.isNotBlank(thinking)) {
+            HistoryTurnVO.TracePayload payload = new HistoryTurnVO.TracePayload();
+            payload.setTools(hasTools ? trace : new ArrayList<>());
+            payload.setThinking(StringUtils.trimToNull(thinking));
+            payload.setThinkMs(StringUtils.isNotBlank(thinking) ? thinkMs : null);
+            traceJson = JSONUtils.toJsonString(payload);
+        }
         insertMessage(sessionId, ROLE_ASSISTANT, content, traceJson,
                 StringUtils.defaultIfBlank(status, STATUS_OK), turnNo);
     }
@@ -175,9 +186,26 @@ public class AgentSessionService {
             vo.setContent(m.getContent());
             vo.setStatus(m.getStatus());
             vo.setTurnNo(m.getTurnNo());
-            vo.setTools(StringUtils.isBlank(m.getTrace())
-                    ? new ArrayList<>()
-                    : JSONUtils.toList(m.getTrace(), HistoryTurnVO.ToolStep.class));
+            vo.setTools(new ArrayList<>());
+            String trace = m.getTrace();
+            if (StringUtils.isNotBlank(trace)) {
+                String trimmed = trace.trim();
+                if (trimmed.startsWith("[")) {
+                    // 历史存量：裸 ToolStep JSON 数组
+                    vo.setTools(JSONUtils.toList(trace, HistoryTurnVO.ToolStep.class));
+                } else {
+                    // 新格式：包装对象 {tools, thinking, thinkMs}
+                    HistoryTurnVO.TracePayload payload =
+                            JSONUtils.parseObject(trace, HistoryTurnVO.TracePayload.class);
+                    if (payload != null) {
+                        if (payload.getTools() != null) {
+                            vo.setTools(payload.getTools());
+                        }
+                        vo.setThinking(payload.getThinking());
+                        vo.setThinkMs(payload.getThinkMs());
+                    }
+                }
+            }
             return vo;
         }).collect(Collectors.toList());
     }
