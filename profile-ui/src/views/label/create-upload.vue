@@ -141,6 +141,8 @@
                 </el-radio>
               </el-radio-group>
             </el-form-item>
+
+            <LabelValueMapping ref="mappingRef" />
           </el-form>
         </div>
       </div>
@@ -232,6 +234,7 @@ import { labelCategoryApi } from '@/api/labelCategory'
 import { entityIdentifierApi } from '@/api/entity'
 import { getToken } from '@/utils/auth'
 import type { LabelCategory } from '@/types'
+import LabelValueMapping from './components/LabelValueMapping.vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -245,6 +248,9 @@ const basicInfoExpanded = ref(true)
 const basicFormRef = ref<FormInstance>()
 const uploadRef = ref<UploadInstance>()
 const saving = ref(false)
+
+// 标签值映射组件引用（暴露 getModel/setValue）
+const mappingRef = ref<InstanceType<typeof LabelValueMapping> | null>(null)
 
 // 上传状态
 const uploading = ref(false)
@@ -476,6 +482,7 @@ const handleSave = async () => {
 
   saving.value = true
   try {
+    const mapping = mappingRef.value?.getModel() ?? { code_source: 0, dict_type: undefined, value_mapping: undefined }
     const submitData: any = {
       label_name: formData.label_name,
       label_desc: formData.label_desc,
@@ -489,10 +496,16 @@ const handleSave = async () => {
       source_type: 3,  // 文件上传
       entity_identifier_id: formData.entity_identifier_id,
       owner: formData.owner || undefined,
+      code_source: mapping.code_source,
+      dict_type: mapping.dict_type,
       config: {
         physical_path: uploadedFileKey.value,
         origin_path: selectedFileName.value
       }
+    }
+    // (a) 内联映射：并入 config.value_mapping
+    if (mapping.code_source === 1 && mapping.value_mapping) {
+      submitData.config.value_mapping = mapping.value_mapping
     }
 
     if (isEdit.value && labelId.value) {
@@ -556,6 +569,14 @@ const fetchLabelDetail = async () => {
           selectedFileName.value = parsedConfig.origin_path || ''
           uploaded.value = true
         }
+        // 回填值映射配置（复用已解析的 config）
+        mappingRef.value?.setValue({
+          code_source: label.code_source || 0,
+          dict_type: label.dict_type,
+          value_mapping: parsedConfig?.value_mapping
+        })
+      } else {
+        mappingRef.value?.setValue({ code_source: label.code_source || 0, dict_type: label.dict_type })
       }
     }
   } catch (error) {

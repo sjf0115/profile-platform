@@ -24,6 +24,10 @@ public class LabelDTO {
     private Integer labelProduceType;
     private Integer labelTimeType;
     private Integer sourceType;
+    // 标签值映射来源: 0-无,1-标签内联,2-共享码表
+    private Integer codeSource;
+    // 共享码表类型码(code_source=2 时有效)
+    private String dictType;
     private LabelConfig config;
     private Integer isOffice;
     private String owner;

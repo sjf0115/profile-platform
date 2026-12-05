@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.data.profile.web.dao.LabelValueCodeMapper">
+    <resultMap id="BaseResultMap" type="com.data.profile.web.model.LabelValueCode">
+        <id column="id" jdbcType="BIGINT" property="id" />
+        <result column="dict_type" jdbcType="VARCHAR" property="dictType" />
+        <result column="code" jdbcType="VARCHAR" property="code" />
+        <result column="name" jdbcType="VARCHAR" property="name" />
+        <result column="sort" jdbcType="INTEGER" property="sort" />
+        <result column="ext" jdbcType="VARCHAR" property="ext" />
+        <result column="is_valid" jdbcType="INTEGER" property="isValid" />
+        <result column="gmt_create" jdbcType="TIMESTAMP" property="gmtCreate" />
+        <result column="gmt_modified" jdbcType="TIMESTAMP" property="gmtModified" />
+    </resultMap>
+
+    <sql id="Base_Column_List">
+        id, dict_type, code, name, sort, ext, is_valid, gmt_create, gmt_modified
+    </sql>
+
+    <select id="selectByDictType" parameterType="java.lang.String" resultMap="BaseResultMap">
+        select <include refid="Base_Column_List" />
+        from profile_meta_label_value_code
+        where dict_type = #{dictType,jdbcType=VARCHAR} and is_valid = 1
+        order by sort asc, id asc
+    </select>
+
+    <insert id="insertSelective" parameterType="com.data.profile.web.model.LabelValueCode">
+        insert into profile_meta_label_value_code
+        <trim prefix="(" suffix=")" suffixOverrides=",">
+            <if test="dictType != null">dict_type,</if>
+            <if test="code != null">code,</if>
+            <if test="name != null">name,</if>
+            <if test="sort != null">sort,</if>
+            <if test="ext != null">ext,</if>
+            <if test="isValid != null">is_valid,</if>
+        </trim>
+        <trim prefix="values (" suffix=")" suffixOverrides=",">
+            <if test="dictType != null">#{dictType,jdbcType=VARCHAR},</if>
+            <if test="code != null">#{code,jdbcType=VARCHAR},</if>
+            <if test="name != null">#{name,jdbcType=VARCHAR},</if>
+            <if test="sort != null">#{sort,jdbcType=INTEGER},</if>
+            <if test="ext != null">#{ext,jdbcType=VARCHAR},</if>
+            <if test="isValid != null">#{isValid,jdbcType=INTEGER},</if>
+        </trim>
+    </insert>
+
+    <insert id="batchInsert">
+        insert into profile_meta_label_value_code (dict_type, code, name, sort, ext, is_valid)
+        values
+        <foreach collection="list" item="item" separator=",">
+            (#{item.dictType,jdbcType=VARCHAR}, #{item.code,jdbcType=VARCHAR},
+             #{item.name,jdbcType=VARCHAR}, #{item.sort,jdbcType=INTEGER},
+             #{item.ext,jdbcType=VARCHAR},
+             <choose>
+                 <when test="item.isValid != null">#{item.isValid,jdbcType=INTEGER}</when>
+                 <otherwise>1</otherwise>
+             </choose>)
+        </foreach>
+    </insert>
+
+    <update id="updateByPrimaryKeySelective" parameterType="com.data.profile.web.model.LabelValueCode">
+        update profile_meta_label_value_code
+        <set>
+            <if test="code != null">code = #{code,jdbcType=VARCHAR},</if>
+            <if test="name != null">name = #{name,jdbcType=VARCHAR},</if>
+            <if test="sort != null">sort = #{sort,jdbcType=INTEGER},</if>
+            <if test="ext != null">ext = #{ext,jdbcType=VARCHAR},</if>
+            <if test="isValid != null">is_valid = #{isValid,jdbcType=INTEGER},</if>
+        </set>
+        where id = #{id,jdbcType=BIGINT}
+    </update>
+
+    <delete id="deleteByDictType" parameterType="java.lang.String">
+        delete from profile_meta_label_value_code
+        where dict_type = #{dictType,jdbcType=VARCHAR}
+    </delete>
+</mapper>

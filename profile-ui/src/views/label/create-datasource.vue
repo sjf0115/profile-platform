@@ -15,8 +15,8 @@
         <el-step title="标签来源" />
       </el-steps>
 
-      <!-- 第一步：标签信息 -->
-      <div v-if="activeStep === 0" class="step-content">
+      <!-- 第一步：标签信息（用 v-show 保活，确保两步向导间值映射组件不卸载、状态不丢） -->
+      <div v-show="activeStep === 0" class="step-content">
         <el-form :model="formData" :rules="step1Rules" ref="step1FormRef" label-width="120px" class="label-form">
           <el-form-item label="标签名称" prop="label_name">
             <el-input v-model="formData.label_name" placeholder="请输入标签名称" clearable />
@@ -152,6 +152,8 @@
             </el-radio-group>
           </el-form-item>
 
+          <LabelValueMapping ref="mappingRef" />
+
           <el-form-item class="form-actions">
             <el-button type="primary" @click="handleNext">下一步</el-button>
             <el-button @click="goBack">取消</el-button>
@@ -240,6 +242,7 @@ import { labelCategoryApi } from '@/api/labelCategory'
 import type { LabelCategory } from '@/types'
 import { datasetApi } from '@/api/dataset'
 import { entityIdentifierApi } from '@/api/entity'
+import LabelValueMapping from './components/LabelValueMapping.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -254,6 +257,9 @@ const step1FormRef = ref<FormInstance>()
 
 // 是否跳过标签来源
 const skipSource = ref(false)
+
+// 标签值映射组件引用（暴露 getModel/setValue）
+const mappingRef = ref<InstanceType<typeof LabelValueMapping> | null>(null)
 
 // 配置数据
 const config = reactive<LabelConfigResponse>({
@@ -474,6 +480,9 @@ const handleSubmit = async () => {
       entity_identifier_id: formData.entity_identifier_id  // 实体标识始终提交
     }
 
+    // 标签值映射：code_source/dict_type 为顶层字段；内联 value_mapping 并入 config
+    const mapping = mappingRef.value?.getModel() ?? { code_source: 0, dict_type: undefined, value_mapping: undefined }
+
     // 编辑模式添加额外字段
     if (isEditMode.value) {
       submitData.is_office = formData.is_office
@@ -493,6 +502,12 @@ const handleSubmit = async () => {
     }
 
     submitData.config = {}
+    submitData.code_source = mapping.code_source
+    submitData.dict_type = mapping.dict_type
+    // (a) 内联映射：写入 config.value_mapping
+    if (mapping.code_source === 1 && mapping.value_mapping) {
+      submitData.config.value_mapping = mapping.value_mapping
+    }
 
     if (isEditMode.value) {
       await labelApi.update(labelId.value, submitData)
@@ -532,6 +547,21 @@ const fetchLabelDetail = async () => {
       formData.is_office = label.is_office || 0
       formData.owner = label.owner || ''
       formData.creator = label.creator || ''
+
+      // 回填值映射配置（交给组件）
+      let parsedValueMapping: any[] | undefined
+      if (label.config && typeof label.config === 'string') {
+        try {
+          parsedValueMapping = JSON.parse(label.config)?.value_mapping
+        } catch (e) {
+          console.error('解析标签 config 失败:', e)
+        }
+      }
+      mappingRef.value?.setValue({
+        code_source: label.code_source || 0,
+        dict_type: label.dict_type,
+        value_mapping: parsedValueMapping
+      })
       
       // 设置类目层级选择
       if (formData.category_id) {

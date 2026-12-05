@@ -204,7 +204,7 @@ public class RuleToSqlTranslator {
                 // 群组过滤器
                 String groupId = filters.get(0).getId();
                 String groupTable = context.resolveGroupTable(groupId);
-                subQueries.add("SELECT DISTINCT entity_id FROM " + groupTable);
+                subQueries.add("SELECT DISTINCT toString(entity_id) AS entity_id FROM " + groupTable);
             } else {
                 // 标签过滤器 - 合并为一条带 WHERE 的查询
                 String datasetId = key;
@@ -222,7 +222,9 @@ public class RuleToSqlTranslator {
                 String whereClause = conditions.stream()
                         .collect(Collectors.joining(" " + logic + " "));
 
-                subQueries.add(String.format("SELECT DISTINCT %s AS entity_id FROM %s WHERE %s",
+                // entity_id 统一归一为 String：群组结果表 schema 为 STRING_TYPE，
+                // 而标签实体字段（如 uid）可能为 Int64，UNION/INTERSECT 需公共超类型。
+                subQueries.add(String.format("SELECT DISTINCT toString(%s) AS entity_id FROM %s WHERE %s",
                         entityField, tableName, whereClause));
             }
         }
@@ -257,7 +259,7 @@ public class RuleToSqlTranslator {
                 if (filter.getType() == 2) {
                     String groupId = filter.getId();
                     String groupTable = context.resolveGroupTable(groupId);
-                    subQueries.add("SELECT DISTINCT entity_id FROM " + groupTable);
+                    subQueries.add("SELECT DISTINCT toString(entity_id) AS entity_id FROM " + groupTable);
                 }
             }
         }

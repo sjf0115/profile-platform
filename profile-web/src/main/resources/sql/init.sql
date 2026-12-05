@@ -174,7 +174,9 @@ CREATE TABLE IF NOT EXISTS `profile_meta_label`(
     `label_time_type` INT DEFAULT 0 COMMENT '标签时效性类型: 0-未知,1-离线标签,2-实时标签',
     `entity_identifier_id` VARCHAR(500) COMMENT '标签实体标识ID',
     `source_type` INT NOT NULL DEFAULT 1 COMMENT '创建方式: 1-系统内置,2-数据集导入,3-文件上传,4-四则运算,5-SQL计算,6-自定义规则,7-API导入,8-数据表导入',
-    `config` VARCHAR(500) NOT NULL COMMENT '标签计算规则,不同创建方式不同规则',
+    `config` TEXT NOT NULL COMMENT '标签计算规则,不同创建方式不同规则',
+    `code_source` INT NOT NULL DEFAULT 0 COMMENT '标签值映射来源:0-无(直接展示code),1-标签内联(config.value_mapping),2-共享码表(profile_meta_label_value_code)',
+    `dict_type` VARCHAR(64) DEFAULT NULL COMMENT '共享码表类型码(code_source=2 时指向 profile_meta_dict_type.dict_type)',
     `is_office` INT NOT NULL DEFAULT 0 COMMENT '是否官方认证:0-否,1-是',
     `owner` VARCHAR(100) NOT NULL COMMENT '标签负责人',
     `creator` VARCHAR(100) NOT NULL COMMENT '标签创建者',
@@ -189,6 +191,39 @@ INSERT INTO `profile_meta_label` (
     `is_valid`, `label_id`, `label_name`, `label_status`, `label_type`, `label_desc`, `label_category_id`, `label_data_type`, `label_dist_type`,
     `label_organize_type`,	`label_produce_type`, `label_time_type`, `source_type`, `config`, `is_office`, `owner`, `creator`, `modifier`)
 VALUES (1, '07H137JO1D', '下单次数', 4, 2, '下单次数', '082ENU08E8', 2, 1, 1, 2, 1, 2, '', 1, '0100000', '0100000', '0100000');
+
+-- 8.1 标签值码空间注册表（共享字典的类型，承载中文名）
+DROP TABLE IF EXISTS `profile_meta_dict_type`;
+CREATE TABLE IF NOT EXISTS `profile_meta_dict_type`(
+    `id` BIGINT UNSIGNED AUTO_INCREMENT COMMENT '自增ID',
+    `dict_type` VARCHAR(64) NOT NULL COMMENT '码空间稳定标识(英文/拼音), 如 app_channel',
+    `type_name` VARCHAR(128) NOT NULL COMMENT '码空间中文名, 如 安装渠道',
+    `remark` VARCHAR(512) COMMENT '备注',
+    `is_valid` INT NOT NULL DEFAULT 1 COMMENT '是否有效: 1-有效,0-无效',
+    `creator` VARCHAR(100) COMMENT '创建者',
+    `modifier` VARCHAR(100) COMMENT '最后修改者',
+    `gmt_create` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `gmt_modified` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '最后修改时间',
+    PRIMARY KEY (`id`),
+    UNIQUE (`dict_type`)
+)ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT '画像-标签值码空间注册表';
+
+-- 8.2 标签值域码表（共享字典明细: code -> name）
+DROP TABLE IF EXISTS `profile_meta_label_value_code`;
+CREATE TABLE IF NOT EXISTS `profile_meta_label_value_code`(
+    `id` BIGINT UNSIGNED AUTO_INCREMENT COMMENT '自增ID',
+    `dict_type` VARCHAR(64) NOT NULL COMMENT '所属码空间, 指向 profile_meta_dict_type.dict_type',
+    `code` VARCHAR(128) NOT NULL COMMENT '值码, 如 10001',
+    `name` VARCHAR(255) NOT NULL COMMENT '业务名, 如 华为应用市场',
+    `sort` INT NOT NULL DEFAULT 0 COMMENT '展示排序, 从0开始',
+    `ext` VARCHAR(1024) COMMENT '预留: 别名/图标/多语言 JSON',
+    `is_valid` INT NOT NULL DEFAULT 1 COMMENT '是否有效: 1-有效,0-无效',
+    `gmt_create` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `gmt_modified` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '最后修改时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_type_code` (`dict_type`, `code`),
+    KEY `idx_dict_type` (`dict_type`)
+)ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT '画像-标签值域码表';
 
 -- 数据集字段
 DROP TABLE IF EXISTS `profile_meta_dataset_field`;

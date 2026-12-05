@@ -26,8 +26,10 @@ public class LabelValueDistributionVO {
 
     @Data
     public static class ItemVO {
-        // 标签值
+        // 标签值（原始 code）
         private String value;
+        // 标签值业务名（字典翻译，无映射时等于 code）
+        private String displayName;
         // 计数
         private Long count;
         // 人次占比（百分比，保留 1 位小数）

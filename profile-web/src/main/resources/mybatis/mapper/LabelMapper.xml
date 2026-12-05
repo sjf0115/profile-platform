@@ -17,6 +17,8 @@
         <result column="label_time_type" jdbcType="INTEGER" property="labelTimeType" />
         <result column="entity_identifier_id" jdbcType="VARCHAR" property="entityIdentifierId" />
         <result column="source_type" jdbcType="INTEGER" property="sourceType" />
+        <result column="code_source" jdbcType="INTEGER" property="codeSource" />
+        <result column="dict_type" jdbcType="VARCHAR" property="dictType" />
         <result column="config" property="config" jdbcType="LONGVARCHAR" typeHandler="com.data.profile.web.handler.LabelConfigHandler"/>
         <result column="is_office" jdbcType="INTEGER" property="isOffice" />
         <result column="owner" jdbcType="VARCHAR" property="owner" />
@@ -35,7 +37,7 @@
     <sql id="Base_Column_List">
         t1.id, t1.is_valid, t1.label_id, t1.label_name, t1.label_status, t1.label_type, t1.label_desc, t1.label_category_id,
         t1.label_data_type, t1.label_dist_type, t1.label_organize_type, t1.label_produce_type, t1.label_time_type,
-        t1.entity_identifier_id, t1.source_type, t1.config, t1.is_office, t1.owner, t1.creator, t1.modifier, t1.gmt_create, t1.gmt_modified
+        t1.entity_identifier_id, t1.source_type, t1.code_source, t1.dict_type, t1.config, t1.is_office, t1.owner, t1.creator, t1.modifier, t1.gmt_create, t1.gmt_modified
     </sql>
 
     <sql id="Entity_Column_List">
@@ -112,6 +114,12 @@
         </if>
         <if test="sourceType != null">
           AND t1.source_type = #{sourceType,jdbcType=INTEGER}
+        </if>
+        <if test="codeSource != null">
+          AND t1.code_source = #{codeSource,jdbcType=INTEGER}
+        </if>
+        <if test="dictType != null">
+          AND t1.dict_type = #{dictType,jdbcType=VARCHAR}
         </if>
         <if test="isOffice != null">
           AND t1.is_office = #{isOffice,jdbcType=INTEGER}
@@ -200,6 +208,12 @@
       <if test="sourceType != null">
         source_type,
       </if>
+      <if test="codeSource != null">
+        code_source,
+      </if>
+      <if test="dictType != null">
+        dict_type,
+      </if>
       <if test="config != null">
         config,
       </if>
@@ -258,6 +272,12 @@
       </if>
       <if test="sourceType != null">
         #{sourceType,jdbcType=INTEGER},
+      </if>
+      <if test="codeSource != null">
+        #{codeSource,jdbcType=INTEGER},
+      </if>
+      <if test="dictType != null">
+        #{dictType,jdbcType=VARCHAR},
       </if>
       <if test="config != null">
         #{config,jdbcType=VARCHAR},
@@ -346,6 +366,12 @@
       </if>
       <if test="sourceType != null">
         source_type = #{sourceType,jdbcType=INTEGER},
+      </if>
+      <if test="codeSource != null">
+        code_source = #{codeSource,jdbcType=INTEGER},
+      </if>
+      <if test="dictType != null">
+        dict_type = #{dictType,jdbcType=VARCHAR},
       </if>
       <if test="config != null">
         config = #{config,jdbcType=VARCHAR},

@@ -100,6 +100,10 @@ export interface Label {
   label_produce_type?: number
   label_time_type?: number
   source_type?: number
+  // 标签值映射来源: 0-无,1-标签内联,2-共享码表
+  code_source?: number
+  // 共享码表类型码(code_source=2 时有效)
+  dict_type?: string
   config?: string
   is_office?: number
   owner?: string

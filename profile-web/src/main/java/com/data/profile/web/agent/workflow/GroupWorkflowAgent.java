@@ -53,6 +53,9 @@ public class GroupWorkflowAgent {
     @Resource
     private SemanticCatalog semanticCatalog;
 
+    @Resource
+    private com.data.profile.web.service.LabelValueDictService labelValueDictService;
+
     /**
      * 由确定性解析槽位生成指定写意图的执行计划。
      *
@@ -366,7 +369,12 @@ public class GroupWorkflowAgent {
             if (!semanticCatalog.isNullaryOperator(node.getOp())) {
                 List<String> values = node.getValues();
                 if (values != null && !values.isEmpty()) {
-                    sb.append(" ").append(String.join("、", values));
+                    // 计划卡片展示用业务名（无字典时等于 code）
+                    List<String> display = new ArrayList<>(values.size());
+                    for (String v : values) {
+                        display.add(labelValueDictService.displayName(node.getLabelId(), v));
+                    }
+                    sb.append(" ").append(String.join("、", display));
                 }
             }
             return sb.toString();

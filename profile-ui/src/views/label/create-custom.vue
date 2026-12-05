@@ -96,6 +96,9 @@
               clearable
             />
           </el-form-item>
+
+          <!-- 自定义标签的 config 存表达式字符串，不支持内联映射，仅开放共享码表 -->
+          <LabelValueMapping ref="mappingRef" :allow-inline="false" />
         </el-form>
       </div>
 
@@ -222,6 +225,7 @@ import { ArrowLeft, Plus, RefreshLeft, RefreshRight, Delete, VideoPlay } from '@
 import type { FormInstance } from 'element-plus'
 import { labelApi } from '@/api/label'
 import { labelCategoryApi, type LabelCategory } from '@/api/labelCategory'
+import LabelValueMapping from './components/LabelValueMapping.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -231,6 +235,9 @@ const isEditMode = computed(() => !!route.params.id)
 const labelId = computed(() => route.params.id as string)
 
 const formRef = ref<FormInstance>()
+
+// 标签值映射组件引用（仅共享码表）
+const mappingRef = ref<InstanceType<typeof LabelValueMapping> | null>(null)
 
 // 表单数据
 const formData = reactive({
@@ -395,6 +402,7 @@ const handleSubmit = async () => {
       try {
         // 构建表达式字符串
         const expression = expressionItems.value.map(item => item.value).join(' ')
+        const mapping = mappingRef.value?.getModel() ?? { code_source: 0, dict_type: undefined }
         const submitData: any = {
           label_name: formData.label_name,
           label_desc: formData.label_desc,
@@ -402,7 +410,9 @@ const handleSubmit = async () => {
           update_type: formData.update_type,
           config: expression,  // 自定义标签直接传递表达式字符串
           label_type: 2,  // 自定义标签
-          source_type: 6  // 自定义规则
+          source_type: 6,  // 自定义规则
+          code_source: mapping.code_source,
+          dict_type: mapping.dict_type
         }
         
         // 编辑模式添加额外字段
@@ -446,6 +456,12 @@ const fetchLabelDetail = async () => {
       formData.is_office = label.is_office || 0
       formData.owner = label.owner || ''
       formData.creator = label.creator || ''
+
+      // 回填值映射配置（自定义标签仅共享码表，不碰 config 表达式）
+      mappingRef.value?.setValue({
+        code_source: label.code_source || 0,
+        dict_type: label.dict_type
+      })
       
       // 解析表达式
       if (formData.expression) {

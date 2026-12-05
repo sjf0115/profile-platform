@@ -14,7 +14,9 @@ import com.data.profile.web.dto.DatasetFieldDTO;
 import com.data.profile.web.dto.EntityIdentifierDTO;
 import com.data.profile.web.dto.GroupDTO;
 import com.data.profile.web.model.Label;
+import com.data.profile.web.model.LabelConfig;
 import com.data.profile.web.security.UserContext;
+import com.data.profile.web.service.LabelValueDictService;
 import com.fasterxml.jackson.databind.JsonNode;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
@@ -58,6 +60,9 @@ public class SlotResolver {
 
     @Resource
     private SemanticCatalog semanticCatalog;
+
+    @Resource
+    private LabelValueDictService labelValueDictService;
 
     /**
      * 统一解析入口：按意图分发到对应解析分支。
@@ -727,7 +732,19 @@ public class SlotResolver {
                 return null;
             }
             for (String v : rawValues) {
-                String coerced = coerceValue(v, dataType, rc, path + ".values");
+                // 值字典标签：先把用户/LLM 给的中文名反查为存储 code（ClickHouse 按 code 过滤），
+                // 反查不到（既非 code 也非已知 name）则澄清并给出候选，避免落库 code 不匹配返回 0 人。
+                String valueForCoerce = v;
+                if (label.getCodeSource() != null && label.getCodeSource() != LabelValueDictService.CODE_SOURCE_NONE) {
+                    String code = labelValueDictService.codeForName(labelId, v);
+                    if (code == null) {
+                        rc.invalid(path + ".values", "取值「" + v + "」不在标签「" + labelName + "」的可选值中，请从候选中选择",
+                                valueCandidates(labelId));
+                        return null;
+                    }
+                    valueForCoerce = code;
+                }
+                String coerced = coerceValue(valueForCoerce, dataType, rc, path + ".values");
                 if (coerced == null) {
                     return null;
                 }
@@ -791,6 +808,18 @@ public class SlotResolver {
     }
 
     // ==================== 候选构造（澄清可点项） ====================
+
+    /** 标签值字典候选（code -> name），用于值反查失败时的可点澄清。 */
+    private List<Candidate> valueCandidates(String labelId) {
+        List<Candidate> list = new ArrayList<>();
+        for (LabelConfig.ValueItem item : labelValueDictService.optionsFor(labelId)) {
+            list.add(Candidate.builder().id(item.getCode()).name(item.getName()).build());
+            if (list.size() >= CANDIDATE_LIMIT) {
+                break;
+            }
+        }
+        return list;
+    }
 
     private List<Candidate> entityCandidates(UserContext ctx) {
         List<Candidate> list = new ArrayList<>();

@@ -183,7 +183,14 @@
               </div>
               <el-table v-if="distribution.has_data && distribution.values.length > 0" :data="distribution.values" v-loading="distLoading" style="width: 100%">
                 <el-table-column type="index" label="序号" width="60" align="center" />
-                <el-table-column prop="value" label="取值范围" min-width="150" />
+                <el-table-column label="取值范围" min-width="150">
+                  <template #default="{ row }">
+                    <el-tooltip v-if="row.display_name && row.display_name !== row.value" :content="'code: ' + row.value" placement="top">
+                      <span>{{ row.display_name }}</span>
+                    </el-tooltip>
+                    <span v-else>{{ row.value }}</span>
+                  </template>
+                </el-table-column>
                 <el-table-column prop="count" label="计数" min-width="120" />
                 <el-table-column prop="percent" label="人次占比" width="200">
                   <template #default="{ row }">

@@ -104,7 +104,7 @@ public class TaskExecutionService {
         checkRunningInstance(taskId);
 
         // 创建实例
-        String instanceName = task.getTaskId() + "-" + System.currentTimeMillis();
+        String instanceName = task.getTaskName();
         TaskInstance instance = new TaskInstance();
         instance.setInstanceName(instanceName);
         instance.setTaskId(taskId);

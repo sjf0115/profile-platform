@@ -40,6 +40,10 @@ public class LabelVO {
     private String entityIdentifierId;
     // 创建方式
     private Integer sourceType;
+    // 标签值映射来源: 0-无,1-标签内联,2-共享码表
+    private Integer codeSource;
+    // 共享码表类型码(code_source=2 时有效)
+    private String dictType;
     // 标签计算规则
     private LabelConfig config;
     // 是否官方认证:0-否,1-是

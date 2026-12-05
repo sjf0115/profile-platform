@@ -33,6 +33,10 @@ public class Label {
     private Integer labelTimeType;
     // 创建方式: 1-系统内置,2-数据集导入,3-文件上传,4-四则运算,5-SQL计算,6-自定义规则,7-API导入,8-数据表导入
     private Integer sourceType;
+    // 标签值映射来源: 0-无(直接展示code),1-标签内联(config.valueMapping),2-共享码表(dict_type)
+    private Integer codeSource;
+    // 共享码表类型码(code_source=2 时有效)
+    private String dictType;
     // 标签计算规则,不同创建方式不同规则
     private LabelConfig config;
     // 是否官方认证:0-否,1-是

@@ -20,6 +20,8 @@ export interface LabelConfigResponse {
 // 标签取值分布项（详情页）
 export interface LabelDistributionItem {
   value: string
+  // 业务名（字典翻译，无映射时等于 value/code）
+  display_name?: string
   count: number
   percent: number
 }

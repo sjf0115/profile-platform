@@ -67,6 +67,8 @@ public class LabelService {
     private EntityIdentifierService entityIdentifierService;
     @Autowired
     private SqlTemplateEngine sqlTemplateEngine;
+    @Autowired
+    private LabelValueDictService labelValueDictService;
 
     /**
      * 根据查询条件获取标签列表
@@ -213,7 +215,10 @@ public class LabelService {
         for (Map<String, Object> row : rows) {
             LabelValueDistributionDTO.Item item = new LabelValueDistributionDTO.Item();
             Object value = row.get("label_value");
-            item.setValue(value == null ? "-" : String.valueOf(value));
+            String code = value == null ? "-" : String.valueOf(value);
+            item.setValue(code);
+            // 读时翻译：将存储 code 映射为业务名（无字典时 displayName 等于 code）
+            item.setDisplayName(labelValueDictService.displayName(labelId, code));
             long count = CommonUtil.toLong(row.get("cnt"));
             item.setCount(count);
             item.setPercent(distributionTotal > 0 ? CommonUtil.round1(count * 100.0 / distributionTotal) : 0.0);
@@ -221,7 +226,7 @@ public class LabelService {
         }
         result.setValues(items);
         if (!items.isEmpty()) {
-            result.setSampleValue(items.get(0).getValue());
+            result.setSampleValue(items.get(0).getDisplayName());
         }
         result.setHasData(true);
         return result;
@@ -380,6 +385,8 @@ public class LabelService {
             }
         }
         lineageService.refreshLineage(AssetType.LABEL.getCode(), labelId);
+        // 值映射（code_source / dict_type / config.valueMapping）可能变更，失效字典缓存
+        labelValueDictService.invalidate(labelId);
         log.info("修改标签成功: {}", gson.toJson(label));
         return result;
     }

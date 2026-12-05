@@ -85,7 +85,27 @@
                         />
                       </el-select>
 
+                      <el-select
+                        v-if="hasValueOptions(rule)"
+                        v-model="rule.value"
+                        placeholder="选择值"
+                        size="default"
+                        style="width: 180px"
+                        filterable
+                        allow-create
+                        default-first-option
+                        :disabled="readonly"
+                      >
+                        <el-option
+                          v-for="opt in (tagValueOptions[rule.tag_id || ''] || [])"
+                          :key="opt.code"
+                          :label="opt.name"
+                          :value="opt.code"
+                        />
+                      </el-select>
+
                       <el-input
+                        v-else
                         v-model="rule.value"
                         placeholder="请输入值"
                         size="default"
@@ -321,6 +341,7 @@ import { ElMessage } from 'element-plus'
 import type { Group, Label } from '@/types'
 import { groupApi } from '@/api/group'
 import { labelApi } from '@/api/label'
+import { dictApi, type LabelValueOption } from '@/api/dict'
 
 const props = defineProps<{
   modelValue: any
@@ -379,6 +400,30 @@ const currentRuleIndex = ref<number>(-1)
 const tagList = ref<Label[]>([])
 const groupList = ref<Group[]>([])
 const eventList = ref<{ event_code: string; event_name: string }[]>([])
+
+// 标签值字典候选（tag_id -> 候选值），仅在标签配置了值映射时填充
+const tagValueOptions = ref<Record<string, LabelValueOption[]>>({})
+
+// 当前规则是否有值字典候选
+const hasValueOptions = (rule: GroupRule): boolean => {
+  return !!(rule.tag_id && (tagValueOptions.value[rule.tag_id] || []).length > 0)
+}
+
+// 加载某标签的值字典候选（code_source!=0 才拉取）
+const loadTagValueOptions = async (tagId?: string) => {
+  if (!tagId) return
+  const tag = tagList.value.find(t => t.label_id === tagId)
+  if (!tag || !tag.code_source || tag.code_source === 0) {
+    delete tagValueOptions.value[tagId]
+    return
+  }
+  try {
+    const res = await dictApi.labelOptions(tagId)
+    tagValueOptions.value[tagId] = res.data.data || []
+  } catch (error) {
+    console.error('获取标签值候选失败:', error)
+  }
+}
 
 // 标签操作符列表（从接口获取）
 interface LabelOperator {
@@ -439,6 +484,8 @@ const handleTagChange = (rule: GroupRule, tagId: string) => {
   if (tag) {
     rule.tag_data_type = tag.label_data_type as number
     rule.operator = undefined
+    rule.value = ''
+    loadTagValueOptions(tagId)
   }
 }
 
@@ -462,6 +509,18 @@ const fetchTagList = async () => {
   try {
     const res = await labelApi.getOnline(props.entityIdentifierId)
     tagList.value = res.data.data || []
+    // 标签列表就绪后，为已选标签预加载值字典候选（编辑模式回填时下拉可用）
+    ruleGroups.value.forEach(group => {
+      group.rules.forEach(rule => {
+        if (rule.rule_type === 'tag' && rule.tag_id) {
+          const tag = tagList.value.find(t => t.label_id === rule.tag_id)
+          if (tag) {
+            rule.tag_data_type = tag.label_data_type as number
+          }
+          loadTagValueOptions(rule.tag_id)
+        }
+      })
+    })
   } catch (error) {
     console.error('获取标签列表失败:', error)
   }
@@ -647,6 +706,11 @@ const validate = () => {
     ElMessage.warning('请至少添加一个规则组')
     return false
   }
+  // 规则组存在但全部为空（无有效规则）时，后端会报“规则组中没有规则”，此处提前拦截
+  if (!ruleGroups.value.some(g => (g.rules || []).length > 0)) {
+    ElMessage.warning('请至少配置一条规则')
+    return false
+  }
   return true
 }
 
@@ -815,10 +879,13 @@ const getGroupRule = () => {
     type: 'rule',
     expression: {
       logic: groupsLogic.value,
-      rule_groups: ruleGroups.value.map(group => ({
-        logic: group.inner_logic,
-        rules: group.rules.map(rule => convertToBackendRule(rule))
-      }))
+      // 过滤掉不含任何规则的规则组：空规则组会被后端 RuleToSqlTranslator 判为“规则组中没有规则”
+      rule_groups: ruleGroups.value
+        .filter(group => (group.rules || []).length > 0)
+        .map(group => ({
+          logic: group.inner_logic,
+          rules: group.rules.map(rule => convertToBackendRule(rule))
+        }))
     }
   }
 }
